@@ -34,11 +34,17 @@ type ScanOptions struct {
 	Mode       string // z.B. "True Gray"
 	Resolution int
 	Source     string // "Automatic Document Feeder" oder "FlatBed"
-	Prefix     string
 	Output     string // outputPDF oder outputPNG
 	Duplex     bool   // Einzug doppelseitig: zweiter Durchgang fuer Rueckseiten
-	OCR        bool   // Texterkennung, Aufrichten und Geradeziehen (nur PDF)
-	DropBlank  bool   // leere Seiten entfernen
+
+	// Names sind die Dateinamen ohne Datum. Ohne Stapelbetrieb zaehlt nur
+	// der erste.
+	Names []string
+	// Batch: mehrere Dokumente in einem Durchgang, getrennt durch je ein
+	// leeres Blatt. Nur einseitig, nicht zusammen mit Duplex.
+	Batch     bool
+	OCR       bool // Texterkennung, Aufrichten und Geradeziehen (nur PDF)
+	DropBlank bool // leere Seiten entfernen
 }
 
 const (
@@ -61,6 +67,8 @@ type Job struct {
 	Progress int       `json:"progress"`
 	Pages    int       `json:"pages"`
 	File     string    `json:"file"`
+	Files    []string  `json:"files"` // alle erzeugten Dateien, File ist die erste
+	Docs     int       `json:"docs"`  // Anzahl Dokumente (Stapelbetrieb)
 	Target   string    `json:"target"`
 	Note     string    `json:"note"`
 	Started  time.Time `json:"started"`
@@ -230,35 +238,70 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 		}
 	}
 
-	if opts.DropBlank {
-		s.setStep(job, "Leere Seiten suchen", 0)
-		var removed int
-		pages, removed = dropBlank(pages, opts.Resolution)
-		if removed > 0 {
-			notes = append(notes, fmt.Sprintf("%d leere Seite(n) entfernt.", removed))
+	var docs [][]string
+	if opts.Batch {
+		s.setStep(job, "Dokumente trennen", 0)
+		var seps int
+		docs, seps = splitDocs(pages, func(p string) bool {
+			blank, _, err := isBlank(p, opts.Resolution, s.cfg.BlankMaxCells)
+			return err == nil && blank
+		})
+		if len(docs) == 0 {
+			return errors.New("Es wurden nur leere Seiten gescannt.")
 		}
+		notes = append(notes, fmt.Sprintf("%d Dokument(e) erkannt, %d Trennblatt/-blätter entfernt.", len(docs), seps))
+		if len(opts.Names) > len(docs) {
+			notes = append(notes, fmt.Sprintf("Achtung: %d Namen angegeben, aber nur %d Dokument(e) erkannt. "+
+				"Fehlt ein Trennblatt oder wurde es nicht als leer erkannt?", len(opts.Names), len(docs)))
+		} else if len(opts.Names) < len(docs) {
+			notes = append(notes, fmt.Sprintf("Für %d Dokument(e) gab es keinen Namen, sie heißen „scan“.",
+				len(docs)-len(opts.Names)))
+		}
+	} else {
+		if opts.DropBlank {
+			s.setStep(job, "Leere Seiten suchen", 0)
+			var removed int
+			pages, removed = dropBlank(pages, opts.Resolution, s.cfg.BlankMaxCells)
+			if removed > 0 {
+				notes = append(notes, fmt.Sprintf("%d leere Seite(n) entfernt.", removed))
+			}
+		}
+		docs = [][]string{pages}
 	}
-	s.setPages(job, len(pages))
+
+	total := 0
+	for _, d := range docs {
+		total += len(d)
+	}
+	s.setPages(job, total)
 	if len(notes) > 0 {
 		s.mu.Lock()
 		job.Note = strings.Join(notes, " ")
 		s.mu.Unlock()
 	}
 
-	base := fmt.Sprintf("%s_%s", opts.Prefix, job.Started.Format("2006-01-02_1504"))
+	stamp := job.Started.Format("2006-01-02_1504")
+	bases := docBases(opts.Names, len(docs), stamp)
 
 	var outs []outFile
-	if opts.Output == outputPNG {
-		// Einzelne Seiten: kein PDF, keine Texterkennung.
-		for i, p := range pages {
-			outs = append(outs, outFile{path: p, name: fmt.Sprintf("%s_s%03d.png", base, i+1)})
+	for i, doc := range docs {
+		base := bases[i]
+		if opts.Output == outputPNG {
+			// Einzelne Seiten: kein PDF, keine Texterkennung.
+			for j, p := range doc {
+				outs = append(outs, outFile{path: p, name: fmt.Sprintf("%s_s%03d.png", base, j+1)})
+			}
+			continue
 		}
-	} else {
 		name := base + ".pdf"
 		pdf := filepath.Join(workdir, name)
 
-		s.setStep(job, "PDF erstellen", 0)
-		if err := s.makePDF(ctx, pages, pdf); err != nil {
+		step := "PDF erstellen"
+		if len(docs) > 1 {
+			step = fmt.Sprintf("PDF %d von %d erstellen", i+1, len(docs))
+		}
+		s.setStep(job, step, 0)
+		if err := s.makePDF(ctx, doc, pdf); err != nil {
 			return err
 		}
 
@@ -266,16 +309,16 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 		// erkennen den Text selbst und drehen dabei auch die Seiten; eine
 		// eigene Textebene wuerde das dort verhindern (OCR-Modus "skip").
 		if opts.OCR && ocrAvailable() && u.Target == "download" {
-			s.setStep(job, "Texterkennung", 0)
+			s.setStep(job, strings.Replace(step, "PDF", "Texterkennung", 1), 0)
 			if err := s.runOCR(ctx, pdf); err != nil {
 				// Ohne Texterkennung ist das PDF weiterhin brauchbar.
-				log.Printf("Auftrag %s: OCR uebersprungen: %v", job.ID, err)
+				log.Printf("Auftrag %s: OCR uebersprungen fuer %s: %v", job.ID, name, err)
 				s.mu.Lock()
-				job.Note = strings.TrimSpace(job.Note + " Die Texterkennung ist fehlgeschlagen, das PDF enthält nur Bilder.")
+				job.Note = strings.TrimSpace(job.Note + " Die Texterkennung für " + name + " ist fehlgeschlagen, das PDF enthält nur Bilder.")
 				s.mu.Unlock()
 			}
 		}
-		outs = []outFile{{path: pdf, name: name}}
+		outs = append(outs, outFile{path: pdf, name: name})
 	}
 
 	// Immer zuerst lokal ablegen. Bei Paperless ist das die Sicherungskopie,
@@ -287,6 +330,11 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 	}
 	s.mu.Lock()
 	job.File = outs[0].name
+	job.Files = nil
+	for _, o := range outs {
+		job.Files = append(job.Files, o.name)
+	}
+	job.Docs = len(docs)
 	s.mu.Unlock()
 
 	if u.Target == "paperless" {
@@ -294,9 +342,17 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 			return errors.New("Paperless ist nicht eingerichtet. Der Scan liegt hier zum Download bereit.")
 		}
 		s.setStep(job, "An Paperless senden", 0)
+		tags, err := s.paperless.TagIDs(ctx)
+		if err != nil {
+			// Ohne Tag ankommen ist besser als gar nicht.
+			log.Printf("Paperless: %v", err)
+			s.mu.Lock()
+			job.Note = strings.TrimSpace(job.Note + " Der Tag für die Texterkennung konnte nicht gesetzt werden (" + err.Error() + ").")
+			s.mu.Unlock()
+		}
 		var tasks []paperlessTask
 		for _, o := range outs {
-			task, err := s.paperless.Upload(ctx, o.path, o.name)
+			task, err := s.paperless.Upload(ctx, o.path, o.name, tags)
 			if err != nil {
 				return fmt.Errorf("%v Der Scan liegt hier zum Download bereit.", err)
 			}
@@ -309,6 +365,28 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 	}
 
 	return nil
+}
+
+// docBases vergibt die Dateinamen (ohne Endung) fuer n Dokumente in der
+// Reihenfolge der Namen. Ohne Namen heisst ein Dokument "scan". Kommt ein
+// Name mehrfach vor, bekommen die weiteren _2, _3, ..., damit sich die
+// Dateien nicht ueberschreiben.
+func docBases(names []string, n int, stamp string) []string {
+	used := map[string]int{}
+	out := make([]string, n)
+	for i := range out {
+		name := "scan"
+		if i < len(names) && names[i] != "" {
+			name = names[i]
+		}
+		base := name + "_" + stamp
+		used[base]++
+		if k := used[base]; k > 1 {
+			base = fmt.Sprintf("%s_%d", base, k)
+		}
+		out[i] = base
+	}
+	return out
 }
 
 func (s *Station) storeAll(outs []outFile, userID string) error {
@@ -384,6 +462,13 @@ func resultMessage(job *Job, opts ScanOptions) string {
 		// ..._s001.png bis ..._s004.png
 		file = fmt.Sprintf("%s bis %s", job.File,
 			strings.Replace(job.File, "_s001.png", fmt.Sprintf("_s%03d.png", job.Pages), 1))
+	}
+	if job.Docs > 1 {
+		what = fmt.Sprintf("%d Dokumente, %d Seite(n)", job.Docs, job.Pages)
+		file = strings.Join(job.Files, ", ")
+		if opts.Output == outputPNG {
+			file = fmt.Sprintf("%d Bilder", len(job.Files))
+		}
 	}
 	msg := fmt.Sprintf("✅ Scan fertig: %s, %s", what, file)
 	if job.Note != "" {

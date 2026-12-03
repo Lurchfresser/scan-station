@@ -13,6 +13,14 @@ import (
 )
 
 func main() {
+	// Unterbefehl: Leerseiten-Erkennung mit leeren Blaettern vermessen.
+	if len(os.Args) > 1 && (os.Args[1] == "calibrate" || os.Args[1] == "-calibrate" || os.Args[1] == "--calibrate") {
+		if err := runCalibrate(os.Args[2:]); err != nil {
+			log.Fatalf("Kalibrierung: %v", err)
+		}
+		return
+	}
+
 	configPath := flag.String("config", "config.json", "Pfad zur Konfigurationsdatei (optional, SCAN_*-Variablen haben Vorrang)")
 	initConfig := flag.Bool("init", false, "Beispielkonfiguration anlegen und beenden")
 	flag.Parse()
@@ -72,6 +80,10 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func newFlagSet(name string) *flag.FlagSet {
+	return flag.NewFlagSet(name, flag.ExitOnError)
 }
 
 // checkTools warnt beim Start, wenn ein benoetigtes Programm fehlt. Der Dienst

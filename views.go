@@ -31,6 +31,9 @@ type mainData struct {
 	LastFile      string
 	Error         string
 	Info          string
+
+	Resolutions       any
+	DefaultResolution int
 }
 
 var (
@@ -75,6 +78,9 @@ func (s *Server) renderMain(w http.ResponseWriter, r *http.Request, u User, errM
 		BusyWho:       job.UserName,
 		Error:         errMsg,
 		Info:          infoMsg,
+
+		Resolutions:       uiResolutions,
+		DefaultResolution: defaultResolution,
 	}
 	// Das Ergebnis des letzten Auftrags zeigen, aber nur der eigenen Person.
 	if job.UserID == u.ID && !busy && !job.Finished.IsZero() && time.Since(job.Finished) < 10*time.Minute {
@@ -107,9 +113,10 @@ h2 { font-size:1.05rem; margin:0 0 .6rem; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:10px;
         padding:1rem; margin-bottom:1rem; }
 label { display:block; font-weight:600; margin:.8rem 0 .3rem; font-size:.9rem; }
-select, input[type=text], input[type=password] {
+select, input[type=text], input[type=password], textarea {
   width:100%; padding:.6rem; font-size:1rem; border:1px solid var(--line);
-  border-radius:7px; background:var(--bg); color:var(--fg); }
+  border-radius:7px; background:var(--bg); color:var(--fg); font-family:inherit; }
+textarea { resize:vertical; }
 button { font-size:1rem; padding:.7rem 1.1rem; border-radius:7px; border:0;
          background:var(--accent); color:var(--accent-fg); font-weight:600;
          cursor:pointer; }
@@ -208,7 +215,7 @@ const mainHTML = `<!DOCTYPE html>
 
   {{if and .Job.State (eq .Job.State "done")}}
     <div class="msg">
-      Fertig: {{.Job.Pages}} Seite(n).
+      Fertig: {{if gt .Job.Docs 1}}{{.Job.Docs}} Dokumente, {{end}}{{.Job.Pages}} Seite(n).
       {{if .Job.Note}}{{.Job.Note}}{{end}}
     </div>
   {{end}}
@@ -257,6 +264,7 @@ const mainHTML = `<!DOCTYPE html>
     <select id="source" name="source">
       <option value="adf">Einzug, einseitig</option>
       <option value="adf_duplex">Einzug, doppelseitig (Stapel wird umgedreht)</option>
+      <option value="adf_batch">Einzug, mehrere Dokumente (leeres Blatt trennt, nur einseitig)</option>
       <option value="flatbed">Glas (eine Seite)</option>
     </select>
 
@@ -272,10 +280,8 @@ const mainHTML = `<!DOCTYPE html>
       <div>
         <label for="resolution">Auflösung</label>
         <select id="resolution" name="resolution">
-          <option value="150">150 dpi (schnell)</option>
-          <option value="200" selected>200 dpi</option>
-          <option value="300">300 dpi (langsam)</option>
-          <option value="600">600 dpi (sehr langsam)</option>
+          {{range .Resolutions}}<option value="{{.DPI}}"{{if eq .DPI $.DefaultResolution}} selected{{end}}>{{.Label}}</option>
+          {{end}}
         </select>
       </div>
     </div>
@@ -286,15 +292,25 @@ const mainHTML = `<!DOCTYPE html>
       <option value="png">Einzelne Bilder (PNG, eine Datei pro Seite)</option>
     </select>
 
-    <label class="check"><input type="checkbox" name="drop_blank" value="1" checked>
+    <label class="check" id="blankRow"><input type="checkbox" name="drop_blank" value="1" checked>
       Leere Seiten entfernen</label>
     {{if .CanOCR}}
     <label class="check" id="ocrRow"><input type="checkbox" name="ocr" value="1" checked>
       Texterkennung (durchsuchbar, Seiten aufrichten und gerade ziehen)</label>
     {{end}}
 
-    <label for="prefix">Name</label>
-    <input id="prefix" name="prefix" type="text" value="scan" maxlength="32">
+    <div id="prefixRow">
+      <label for="prefix">Name</label>
+      <input id="prefix" name="prefix" type="text" value="scan" maxlength="32">
+    </div>
+    <div id="namesRow" hidden>
+      <label for="names">Namen der Dokumente, einer pro Zeile</label>
+      <textarea id="names" name="names" rows="4"
+                placeholder="Rechnung_Strom&#10;Kontoauszug&#10;Arztbrief"></textarea>
+      <p class="muted">Leg zwischen die Dokumente je ein leeres weißes Blatt.
+        Die Namen gelten der Reihe nach, das oberste Dokument im Einzug
+        bekommt den ersten. Dokumente ohne Namen heißen „scan“.</p>
+    </div>
 
     <button class="wide" type="submit">Scan starten</button>
     <p class="muted">
@@ -423,6 +439,19 @@ var outSel = document.getElementById('output'), ocrRow = document.getElementById
 if (outSel && ocrRow) {
   var syncOCR = function () { ocrRow.hidden = outSel.value !== 'pdf'; };
   outSel.addEventListener('change', syncOCR); syncOCR();
+}
+
+// Stapelbetrieb: mehrere Namen statt einem; leere Seiten sind dort
+// Trennblaetter und fallen ohnehin weg.
+var srcSel = document.getElementById('source');
+if (srcSel) {
+  var syncSource = function () {
+    var batch = srcSel.value === 'adf_batch';
+    document.getElementById('prefixRow').hidden = batch;
+    document.getElementById('namesRow').hidden = !batch;
+    document.getElementById('blankRow').hidden = batch;
+  };
+  srcSel.addEventListener('change', syncSource); syncSource();
 }
 
 document.getElementById('scanForm')?.addEventListener('submit', function (e) {

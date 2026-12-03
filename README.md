@@ -133,12 +133,43 @@ das Gerät umgekehrt den Dienst erreichen, und dann braucht es
 * Beim Stapelscan endet `scanimage` planmäßig mit einem Fehler, sobald der
   Einzug leer ist. Solange Seiten entstanden sind, gilt der Auftrag als
   erfolgreich.
+* **Mehrere Dokumente auf einmal** (Vorlage „Einzug, mehrere Dokumente“):
+  Zwischen die Dokumente kommt je ein leeres weißes Blatt. Jede leere Seite
+  trennt, mehrere leere Blätter hintereinander oder am Anfang/Ende ergeben
+  kein leeres Dokument. Die Namen (einer pro Zeile) gelten der Reihe nach,
+  das oberste Dokument im Einzug bekommt den ersten. Dokumente ohne Namen
+  heißen `scan`, doppelte Namen bekommen `_2`, `_3`. Nur einseitig, denn
+  beim Umdrehen des Stapels kämen die Trennblätter durcheinander.
+* Uploads an Paperless bekommen den Tag aus `PAPERLESS_TAG` (Standard
+  `scan-station`). Damit paperless-gpt die Texterkennung startet, muss es
+  auf diesen Tag hören (`AUTO_OCR_TAG=scan-station`).
+  Fehlt der Tag in Paperless, wird er angelegt (ohne automatische Zuordnung).
 * Scheitert der Upload in die Cloud, landet das PDF stattdessen in der
   Download-Ablage, damit der Scan nicht verloren geht.
 * Jede Person sieht und lädt nur ihre eigenen Dateien. Dateinamen werden
   geprüft, Pfade lassen sich nicht ausbrechen.
 * Nach sechs Fehlversuchen ist die Anmeldung von dieser IP zehn Minuten
   gesperrt.
+
+## Leerseiten-Erkennung kalibrieren
+
+Ob eine Seite leer ist, hängt von Gerät, Papier und Einstellung ab. Zum
+Messen einen Stapel leerer weißer Blätter in den Einzug legen und, während
+niemand scannt, starten:
+
+```bash
+./calibrate-blank.sh                              # alle Einstellungen der Weboberfläche, je 3 Blatt
+./calibrate-blank.sh -pages 5 -modes gray,bw -dpi 200,300
+```
+
+Gemessen werden genau die Einstellungen, die die Weboberfläche anbietet:
+Graustufen, Farbe und Schwarzweiß mit 150, 200, 300 und 600 dpi, also 12
+Kombinationen (36 Blatt bei 3 Blatt je Kombination).
+
+Ist der Einzug leer, fragt das Skript nach; Blätter aus der Ablage wieder
+einlegen und Enter drücken. Am Ende steht je Einstellung der ungünstigste
+Messwert und eine Empfehlung für `SCAN_BLANK_MAX_CELLS`. Die Messwerte
+liegen als CSV im Datenordner (`blank-calibration_*.csv`).
 
 ## Sicherheitshinweise
 
@@ -160,3 +191,5 @@ Dienstbenutzer zuweisen.
 | `server.go` | HTTP-Routen, Sitzungen, PIN-Prüfung                  |
 | `views.go`  | HTML-Vorlagen und CSS                                |
 | `util.go`   | Hilfsfunktionen, erlaubte Werte, Prüfmuster          |
+| `blank.go`  | Leerseiten erkennen, Stapel in Dokumente trennen     |
+| `calibrate.go` | Kalibrierung der Leerseiten-Erkennung             |

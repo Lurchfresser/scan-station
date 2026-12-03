@@ -23,9 +23,27 @@ var allowedModes = map[string]string{
 	"bw":    "Black & White",
 }
 
-var allowedResolutions = map[int]bool{
-	100: true, 150: true, 200: true, 300: true, 400: true, 600: true,
+// Aufloesungen, die die Weboberflaeche anbietet. Nur diese nimmt der Server
+// an, und nur diese misst die Kalibrierung der Leerseiten-Erkennung.
+var uiResolutions = []struct {
+	DPI   int
+	Label string
+}{
+	{150, "150 dpi (schnell)"},
+	{200, "200 dpi"},
+	{300, "300 dpi (langsam)"},
+	{600, "600 dpi (sehr langsam)"},
 }
+
+const defaultResolution = 200
+
+var allowedResolutions = func() map[int]bool {
+	m := map[int]bool{}
+	for _, r := range uiResolutions {
+		m[r.DPI] = true
+	}
+	return m
+}()
 
 var (
 	validID       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)

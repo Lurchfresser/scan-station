@@ -35,6 +35,11 @@ type Config struct {
 	PaperHeightMM int    `json:"paper_height_mm"`
 	Users         []User `json:"users"`
 
+	// Eine Seite gilt als leer (und im Stapelbetrieb als Trennblatt), wenn
+	// hoechstens so viele 2-mm-Zellen beschrieben sind. Messen mit
+	// `scan-station -calibrate`.
+	BlankMaxCells int `json:"blank_max_cells"`
+
 	// TrustProxy: der Dienst laeuft hinter einem Reverse Proxy (Traefik).
 	// Dann gilt der letzte Eintrag in X-Forwarded-For als Adresse des
 	// Aufrufers, sonst saehe die Anmeldesperre alle Anfragen von derselben
@@ -48,6 +53,9 @@ type Config struct {
 	// Paperless-ngx: Adresse und API-Token (Profil -> API-Token).
 	PaperlessURL   string `json:"paperless_url"`
 	PaperlessToken string `json:"paperless_token"`
+	// Tag, den jedes hochgeladene Dokument bekommt, z.B. als Ausloeser fuer
+	// paperless-gpt (dort AUTO_OCR_TAG gleich setzen). Leer: kein Tag.
+	PaperlessTag string `json:"paperless_tag"`
 
 	// Matrix-Benachrichtigungen. Nur aktiv, wenn alle drei gesetzt sind.
 	MatrixHomeserver string            `json:"matrix_homeserver"`
@@ -64,6 +72,8 @@ func defaultConfig() Config {
 		OCRLang:       "deu",
 		PaperWidthMM:  210,
 		PaperHeightMM: 297,
+		BlankMaxCells: defaultBlankMaxCells,
+		PaperlessTag:  "scan-station",
 	}
 }
 
@@ -146,6 +156,10 @@ func loadConfig(path string) (Config, error) {
 		return cfg, fmt.Errorf("MATRIX_HOMESERVER muss mit http:// oder https:// beginnen")
 	}
 
+	if cfg.BlankMaxCells < 0 {
+		return cfg, fmt.Errorf("SCAN_BLANK_MAX_CELLS darf nicht negativ sein")
+	}
+
 	abs, err := filepath.Abs(cfg.DataDir)
 	if err != nil {
 		return cfg, err
@@ -192,6 +206,7 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		"SCAN_RETENTION_DAYS":  &cfg.RetentionDays,
 		"SCAN_PAPER_WIDTH_MM":  &cfg.PaperWidthMM,
 		"SCAN_PAPER_HEIGHT_MM": &cfg.PaperHeightMM,
+		"SCAN_BLANK_MAX_CELLS": &cfg.BlankMaxCells,
 	} {
 		if err := num(key, dst); err != nil {
 			return err
@@ -203,6 +218,10 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	str("SCAN_PUBLIC_URL", &cfg.PublicURL)
 	str("PAPERLESS_URL", &cfg.PaperlessURL)
 	str("PAPERLESS_TOKEN", &cfg.PaperlessToken)
+	str("PAPERLESS_TAG", &cfg.PaperlessTag)
+	if cfg.PaperlessTag == "-" {
+		cfg.PaperlessTag = "" // ausdruecklich kein Tag
+	}
 	str("MATRIX_HOMESERVER", &cfg.MatrixHomeserver)
 	str("MATRIX_TOKEN", &cfg.MatrixToken)
 	if v, ok := lookup("SCAN_MATRIX_USERS"); ok && strings.TrimSpace(v) != "" {

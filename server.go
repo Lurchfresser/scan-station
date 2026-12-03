@@ -272,25 +272,40 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 
 	res, err := strconv.Atoi(r.FormValue("resolution"))
 	if err != nil || !allowedResolutions[res] {
-		res = 200
+		res = defaultResolution
 	}
 
 	source := sourceADF
-	duplex := false
+	duplex, batch := false, false
 	switch r.FormValue("source") {
 	case "flatbed":
 		source = sourceFlatbed
 	case "adf_duplex":
 		duplex = true
+	case "adf_batch":
+		// Stapelbetrieb gibt es nur einseitig: Beim Umdrehen kaemen die
+		// Trennblaetter zwischen Vorder- und Rueckseiten durcheinander.
+		batch = true
 	}
 
-	prefix := strings.TrimSpace(r.FormValue("prefix"))
-	if prefix == "" {
-		prefix = "scan"
+	var names []string
+	if batch {
+		names = splitNames(r.FormValue("names"))
+		if len(names) > maxBatchNames {
+			redirectErr(w, r, fmt.Sprintf("Höchstens %d Namen auf einmal.", maxBatchNames))
+			return
+		}
+	} else if p := strings.TrimSpace(r.FormValue("prefix")); p != "" {
+		names = []string{p}
 	}
-	if !validPrefix.MatchString(prefix) {
-		redirectErr(w, r, "Der Name darf nur Buchstaben, Ziffern, Bindestrich und Unterstrich enthalten (max. 32 Zeichen).")
-		return
+	if len(names) == 0 {
+		names = []string{"scan"}
+	}
+	for _, n := range names {
+		if !validPrefix.MatchString(n) {
+			redirectErr(w, r, fmt.Sprintf("Der Name „%s“ darf nur Buchstaben, Ziffern, Bindestrich und Unterstrich enthalten (max. 32 Zeichen).", n))
+			return
+		}
 	}
 
 	output := outputPDF
@@ -299,8 +314,9 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	opts := ScanOptions{
-		Mode: mode, Resolution: res, Source: source, Prefix: prefix, Output: output,
+		Mode: mode, Resolution: res, Source: source, Names: names, Output: output,
 		Duplex:    duplex,
+		Batch:     batch,
 		OCR:       r.FormValue("ocr") == "1",
 		DropBlank: r.FormValue("drop_blank") == "1",
 	}
@@ -308,8 +324,8 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		redirectErr(w, r, "Es läuft gerade ein anderer Scan. Bitte warten, das Gerät kann nur einen Auftrag auf einmal.")
 		return
 	}
-	log.Printf("Auftrag gestartet von %s: %s, %d dpi, %s, doppelseitig=%v, %s, OCR=%v, Leerseiten weg=%v",
-		u.ID, mode, res, source, duplex, output, opts.OCR, opts.DropBlank)
+	log.Printf("Auftrag gestartet von %s: %s, %d dpi, %s, doppelseitig=%v, Stapel=%v, %s, OCR=%v, Leerseiten weg=%v, Namen=%v",
+		u.ID, mode, res, source, duplex, batch, output, opts.OCR, opts.DropBlank, names)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -480,6 +496,21 @@ func (s *Server) isHTTPS(r *http.Request) bool {
 		return true
 	}
 	return s.cfg.TrustProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+const maxBatchNames = 100
+
+// splitNames liest die Namen fuer den Stapelbetrieb: einer pro Zeile oder
+// durch Komma bzw. Semikolon getrennt. Leere Eintraege fallen weg,
+// Leerzeichen im Namen werden zu Unterstrichen.
+func splitNames(s string) []string {
+	var out []string
+	for _, n := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == '\n' || r == '\r' }) {
+		if f := strings.Fields(n); len(f) > 0 {
+			out = append(out, strings.Join(f, "_"))
+		}
+	}
+	return out
 }
 
 func redirectErr(w http.ResponseWriter, r *http.Request, msg string) {

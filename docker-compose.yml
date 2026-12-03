@@ -31,10 +31,13 @@ services:
       SCAN_TRUST_PROXY: ${SCAN_TRUST_PROXY:-true}
       SCAN_RETENTION_DAYS: ${SCAN_RETENTION_DAYS:-7}
       SCAN_OCR_LANG: ${SCAN_OCR_LANG:-deu+eng}
+      SCAN_BLANK_MAX_CELLS: ${SCAN_BLANK_MAX_CELLS:-2}
       SCAN_PUBLIC_URL: ${SCAN_PUBLIC_URL:-}
       # Paperless-ngx (fuer Personen mit target paperless).
       PAPERLESS_URL: ${PAPERLESS_URL:-}
       PAPERLESS_TOKEN: ${PAPERLESS_TOKEN:-}
+      # Tag fuer jedes Dokument, z.B. AUTO_OCR_TAG von paperless-gpt ("-" schaltet ab).
+      PAPERLESS_TAG: ${PAPERLESS_TAG:-scan-station}
       # Matrix-Benachrichtigungen (optional).
       MATRIX_HOMESERVER: ${MATRIX_HOMESERVER:-}
       MATRIX_TOKEN: ${MATRIX_TOKEN:-}
