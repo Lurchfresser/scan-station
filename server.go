@@ -296,14 +296,16 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if p := strings.TrimSpace(r.FormValue("prefix")); p != "" {
-		names = []string{p}
+		names = []string{cleanName(p)}
 	}
 	if len(names) == 0 {
 		names = []string{"scan"}
 	}
 	for _, n := range names {
+		// cleanName liefert nur erlaubte Zeichen; das hier ist die letzte
+		// Sicherung, bevor ein Name in einen Dateinamen geht.
 		if !validPrefix.MatchString(n) {
-			redirectErr(w, r, fmt.Sprintf("Der Name „%s“ darf nur Buchstaben, Ziffern, Bindestrich und Unterstrich enthalten (max. 32 Zeichen).", n))
+			redirectErr(w, r, fmt.Sprintf("Der Name „%s“ ist als Dateiname nicht möglich.", n))
 			return
 		}
 	}
@@ -501,16 +503,52 @@ func (s *Server) isHTTPS(r *http.Request) bool {
 const maxBatchNames = 100
 
 // splitNames liest die Namen fuer den Stapelbetrieb: einer pro Zeile oder
-// durch Komma bzw. Semikolon getrennt. Leere Eintraege fallen weg,
-// Leerzeichen im Namen werden zu Unterstrichen.
+// durch Komma bzw. Semikolon getrennt. Leere Eintraege fallen weg; jeder
+// Name wird mit cleanName zu einem gueltigen Dateinamen.
 func splitNames(s string) []string {
 	var out []string
 	for _, n := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == '\n' || r == '\r' }) {
-		if f := strings.Fields(n); len(f) > 0 {
-			out = append(out, strings.Join(f, "_"))
+		if strings.TrimSpace(n) != "" {
+			out = append(out, cleanName(n))
 		}
 	}
 	return out
+}
+
+var umlauts = strings.NewReplacer(
+	"ä", "ae", "ö", "oe", "ü", "ue", "Ä", "Ae", "Ö", "Oe", "Ü", "Ue", "ß", "ss",
+	"á", "a", "à", "a", "â", "a", "é", "e", "è", "e", "ê", "e", "ë", "e",
+	"í", "i", "ì", "i", "î", "i", "ï", "i", "ó", "o", "ò", "o", "ô", "o",
+	"ú", "u", "ù", "u", "û", "u", "ç", "c", "ñ", "n",
+)
+
+// cleanName macht aus einer Eingabe einen Namen, der in Dateinamen erlaubt
+// ist, statt sie abzulehnen: Umlaute werden ausgeschrieben (ä -> ae),
+// Leerzeichen und alle anderen Zeichen zu "_", hoechstens 32 Zeichen. Bleibt
+// nichts uebrig, heisst das Dokument "scan"; so verrutscht im Stapelbetrieb
+// die Reihenfolge der Namen nicht.
+func cleanName(s string) string {
+	var b strings.Builder
+	for _, r := range umlauts.Replace(strings.TrimSpace(s)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	name := b.String()
+	for strings.Contains(name, "__") {
+		name = strings.ReplaceAll(name, "__", "_")
+	}
+	name = strings.Trim(name, "_")
+	if len(name) > 32 {
+		name = strings.TrimRight(name[:32], "_")
+	}
+	if name == "" {
+		return "scan"
+	}
+	return name
 }
 
 func redirectErr(w http.ResponseWriter, r *http.Request, msg string) {

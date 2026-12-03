@@ -104,9 +104,18 @@ func TestDocBases(t *testing.T) {
 }
 
 func TestSplitNames(t *testing.T) {
-	got := splitNames("Rechnung Strom\r\n\r\n Kontoauszug ; Arzt,brief\n")
-	want := []string{"Rechnung_Strom", "Kontoauszug", "Arzt", "brief"}
+	got := splitNames("Rechnung Strom\r\n\r\n Kontoauszug ; Ärztebrief Müller\n???\nGroße Straße (2026)/März")
+	want := []string{"Rechnung_Strom", "Kontoauszug", "Aerztebrief_Mueller", "scan", "Grosse_Strasse_2026_Maerz"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("splitNames = %v", fmt.Sprint(got))
+	}
+	for _, n := range got {
+		if !validPrefix.MatchString(n) {
+			t.Fatalf("%q ist kein gueltiger Name", n)
+		}
+	}
+	long := cleanName("Überweisungsbestätigung der Krankenkasse")
+	if len(long) > 32 || !validPrefix.MatchString(long) {
+		t.Fatalf("zu lang oder ungueltig: %q", long)
 	}
 }

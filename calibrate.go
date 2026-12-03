@@ -84,12 +84,24 @@ func runCalibrate(args []string) error {
 	fmt.Printf("Kalibrierung der Leerseiten-Erkennung\n")
 	fmt.Printf("Scanner %s, %d Kombination(en) à %d Blatt = %d leere Blätter insgesamt.\n",
 		cfg.Scanner, len(opt.modes)*len(opt.dpis), opt.pages, total)
-	fmt.Printf("Leere weiße Blätter in den Einzug legen (so viele wie passen) und Enter drücken. ")
+	// Ohne Tastatur (etwa aus einem anderen Programm gestartet) geht es
+	// sofort los, und bei leerem Einzug wird einfach wiederholt, bis wieder
+	// Blaetter drin sind.
 	in := bufio.NewReader(os.Stdin)
-	if !waitEnter(in) {
+	interactive := true
+	fmt.Printf("Leere weiße Blätter in den Einzug legen (so viele wie passen) und Enter drücken. ")
+	switch waitEnter(in) {
+	case enterQuit:
 		return nil
+	case enterNoInput:
+		interactive = false
+		fmt.Printf("\nOhne Tastatur: Es geht sofort los. Ist der Einzug leer, einfach die Blätter aus der "+
+			"Ablage wieder einlegen; es wird alle %s neu versucht, bis zu %s lang.\n", calibRetry, calibGiveUp)
 	}
 
+	if err := os.MkdirAll(filepath.Dir(opt.out), 0o700); err != nil {
+		return err
+	}
 	f, err := os.Create(opt.out)
 	if err != nil {
 		return err
@@ -107,19 +119,37 @@ func runCalibrate(args []string) error {
 	var rows []calibRow
 	fmt.Printf("\n%-6s %4s %5s  %9s %8s %9s %8s\n", "Farbe", "dpi", "Blatt", "Zellen", "dunkel‰", "Mittel", "Minimum")
 	stopped := false
+	var waitingSince time.Time // seit wann der Einzug leer ist (ohne Tastatur)
 	for _, mode := range opt.modes {
 		for _, dpi := range opt.dpis {
 			got := 0
 			for got < opt.pages && !stopped {
 				files, msg := calibScan(cfg, tmp, mode, dpi, got+1, opt.pages-got)
 				if len(files) == 0 {
-					fmt.Printf("Keine Seite gescannt (%s). Blätter aus der Ablage wieder in den Einzug legen, "+
-						"Enter drücken (q beendet). ", msg)
-					if !waitEnter(in) {
-						stopped = true
+					if interactive {
+						fmt.Printf("Keine Seite gescannt (%s). Blätter aus der Ablage wieder in den Einzug legen, "+
+							"Enter drücken (q beendet). ", msg)
+						switch waitEnter(in) {
+						case enterQuit:
+							stopped = true
+						case enterNoInput:
+							interactive = false
+						}
+						continue
 					}
+					if waitingSince.IsZero() {
+						waitingSince = time.Now()
+						fmt.Printf("Keine Seite gescannt (%s). Warte auf Blätter im Einzug …\n", msg)
+					}
+					if time.Since(waitingSince) > calibGiveUp {
+						fmt.Printf("Seit %s keine Blätter im Einzug, Abbruch.\n", calibGiveUp)
+						stopped = true
+						continue
+					}
+					time.Sleep(calibRetry)
 					continue
 				}
+				waitingSince = time.Time{}
 				for _, p := range files {
 					got++
 					img, err := loadPNG(p)
@@ -265,12 +295,28 @@ func printCalibSummary(rows []calibRow, current int) {
 	}
 }
 
-// waitEnter wartet auf Enter. false bei "q" oder Ende der Eingabe.
-func waitEnter(in *bufio.Reader) bool {
+// Ohne Tastatur: so oft und so lange wird bei leerem Einzug neu versucht.
+const (
+	calibRetry  = 15 * time.Second
+	calibGiveUp = 20 * time.Minute
+)
+
+type enterResult int
+
+const (
+	enterOK      enterResult = iota // Enter gedrueckt
+	enterQuit                       // "q" eingegeben
+	enterNoInput                    // keine Eingabe moeglich (Eingabe geschlossen)
+)
+
+// waitEnter wartet auf Enter.
+func waitEnter(in *bufio.Reader) enterResult {
 	line, err := in.ReadString('\n')
 	if err != nil {
-		fmt.Println()
-		return false
+		return enterNoInput
 	}
-	return !strings.EqualFold(strings.TrimSpace(line), "q")
+	if strings.EqualFold(strings.TrimSpace(line), "q") {
+		return enterQuit
+	}
+	return enterOK
 }

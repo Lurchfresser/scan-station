@@ -309,7 +309,8 @@ const mainHTML = `<!DOCTYPE html>
                 placeholder="Rechnung_Strom&#10;Kontoauszug&#10;Arztbrief"></textarea>
       <p class="muted">Leg zwischen die Dokumente je ein leeres weißes Blatt.
         Die Namen gelten der Reihe nach, das oberste Dokument im Einzug
-        bekommt den ersten. Dokumente ohne Namen heißen „scan“.</p>
+        bekommt den ersten. Dokumente ohne Namen heißen „scan“. Umlaute
+        werden ausgeschrieben (ä → ae), Leer- und Sonderzeichen zu „_“.</p>
     </div>
 
     <button class="wide" type="submit">Scan starten</button>
@@ -434,6 +435,23 @@ async function poll() {
 
 if ({{.Busy}}) { poll(); }
 
+// Eingaben merken: Kommt der Server mit einem Fehler zurueck (?err=...),
+// steht das Formular wieder so da, wie es ausgefuellt war. Nach einem
+// erfolgreichen Start wird nichts wiederhergestellt.
+var scanForm = document.getElementById('scanForm');
+var formKey = 'scanForm';
+if (scanForm) {
+  var saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(formKey) || 'null'); } catch (e) {}
+  if (saved && new URLSearchParams(location.search).has('err')) {
+    Array.prototype.forEach.call(scanForm.elements, function (el) {
+      if (!el.name || !(el.name in saved)) { return; }
+      if (el.type === 'checkbox') { el.checked = saved[el.name]; } else { el.value = saved[el.name]; }
+    });
+  }
+  sessionStorage.removeItem(formKey);
+}
+
 // Texterkennung gibt es nur fuer PDF.
 var outSel = document.getElementById('output'), ocrRow = document.getElementById('ocrRow');
 if (outSel && ocrRow) {
@@ -454,7 +472,13 @@ if (srcSel) {
   srcSel.addEventListener('change', syncSource); syncSource();
 }
 
-document.getElementById('scanForm')?.addEventListener('submit', function (e) {
+scanForm?.addEventListener('submit', function (e) {
+  var data = {};
+  Array.prototype.forEach.call(scanForm.elements, function (el) {
+    if (!el.name) { return; }
+    data[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+  });
+  try { sessionStorage.setItem(formKey, JSON.stringify(data)); } catch (e2) {}
   var b = e.target.querySelector('button[type=submit]');
   if (b) { b.disabled = true; b.textContent = 'Startet …'; }
 });
