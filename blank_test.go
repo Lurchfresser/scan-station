@@ -79,10 +79,43 @@ func TestSplitDocs(t *testing.T) {
 		{[]string{"_", "_"}, nil, 2},
 	}
 	for _, c := range cases {
-		got, seps := splitDocs(c.in, isB)
-		if !reflect.DeepEqual(got, c.want) || seps != c.seps {
-			t.Errorf("splitDocs(%v) = %v, %d; erwartet %v, %d", c.in, got, seps, c.want, c.seps)
+		got, seps, dropped := splitSheets(singleSheets(c.in), isB)
+		if !reflect.DeepEqual(got, c.want) || seps != c.seps || dropped != 0 {
+			t.Errorf("splitSheets(%v) = %v, %d, %d; erwartet %v, %d", c.in, got, seps, dropped, c.want, c.seps)
 		}
+	}
+}
+
+func TestSplitSheetsDuplex(t *testing.T) {
+	isB := func(p string) bool { return p[0] == '_' }
+	// Stapel: Dokument A doppelseitig (2 Blatt), Trennblatt, Dokument B
+	// einseitig (2 Blatt, leere Rueckseiten), Trennblatt, Dokument C mit
+	// einem doppelseitigen und einem einseitigen Blatt.
+	fronts := []string{"a1", "a3", "_s1", "b1", "b2", "_s2", "c1", "c3"}
+	// Umgedreht gescannt: Rueckseite des letzten Blatts zuerst.
+	backs := []string{"_c3r", "c2", "_s2r", "_b2r", "_b1r", "_s1r", "a4", "a2"}
+	sheets, ok := pairSheets(fronts, backs)
+	if !ok {
+		t.Fatal("Anzahlen gleich, ok erwartet")
+	}
+	docs, seps, dropped := splitSheets(sheets, isB)
+	want := [][]string{{"a1", "a2", "a3", "a4"}, {"b1", "b2"}, {"c1", "c2", "c3"}}
+	if !reflect.DeepEqual(docs, want) || seps != 2 || dropped != 3 {
+		t.Fatalf("splitSheets = %v, %d, %d", docs, seps, dropped)
+	}
+
+	// Eine leere Vorderseite mit bedruckter Rueckseite trennt nicht.
+	docs, seps, _ = splitSheets([][]string{{"a1", "a2"}, {"_x", "a3"}}, isB)
+	if len(docs) != 1 || seps != 0 || !reflect.DeepEqual(docs[0], []string{"a1", "a2", "a3"}) {
+		t.Fatalf("leere Vorderseite: %v, %d", docs, seps)
+	}
+}
+
+func TestPairSheetsMismatch(t *testing.T) {
+	sheets, ok := pairSheets([]string{"f1", "f2", "f3"}, []string{"b2", "b1"})
+	want := [][]string{{"f1", "b1"}, {"f2", "b2"}, {"f3"}}
+	if ok || !reflect.DeepEqual(sheets, want) {
+		t.Fatalf("pairSheets = %v, %v", sheets, ok)
 	}
 }
 

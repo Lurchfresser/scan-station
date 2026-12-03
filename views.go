@@ -264,7 +264,8 @@ const mainHTML = `<!DOCTYPE html>
     <select id="source" name="source">
       <option value="adf">Einzug, einseitig</option>
       <option value="adf_duplex">Einzug, doppelseitig (Stapel wird umgedreht)</option>
-      <option value="adf_batch">Einzug, mehrere Dokumente (leeres Blatt trennt, nur einseitig)</option>
+      <option value="adf_batch">Einzug, mehrere Dokumente, einseitig (leeres Blatt trennt)</option>
+      <option value="adf_batch_duplex">Einzug, mehrere Dokumente, doppelseitig (leeres Blatt trennt, Stapel wird umgedreht)</option>
       <option value="flatbed">Glas (eine Seite)</option>
     </select>
 
@@ -311,6 +312,9 @@ const mainHTML = `<!DOCTYPE html>
         Die Namen gelten der Reihe nach, das oberste Dokument im Einzug
         bekommt den ersten. Dokumente ohne Namen heißen „scan“. Umlaute
         werden ausgeschrieben (ä → ae), Leer- und Sonderzeichen zu „_“.</p>
+      <p class="muted" id="batchDuplexHint" hidden>Doppelseitig: Einseitige und
+        doppelseitige Blätter dürfen gemischt sein, leere Rückseiten fallen weg.
+        Getrennt wird nur an Blättern, die auf beiden Seiten leer sind.</p>
     </div>
 
     <button class="wide" type="submit">Scan starten</button>
@@ -464,7 +468,8 @@ if (outSel && ocrRow) {
 var srcSel = document.getElementById('source');
 if (srcSel) {
   var syncSource = function () {
-    var batch = srcSel.value === 'adf_batch';
+    var batch = srcSel.value.indexOf('adf_batch') === 0;
+    document.getElementById('batchDuplexHint').hidden = srcSel.value !== 'adf_batch_duplex';
     document.getElementById('prefixRow').hidden = batch;
     document.getElementById('namesRow').hidden = !batch;
     document.getElementById('blankRow').hidden = batch;

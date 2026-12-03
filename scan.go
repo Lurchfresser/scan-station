@@ -41,7 +41,7 @@ type ScanOptions struct {
 	// der erste.
 	Names []string
 	// Batch: mehrere Dokumente in einem Durchgang, getrennt durch je ein
-	// leeres Blatt. Nur einseitig, nicht zusammen mit Duplex.
+	// leeres Blatt. Mit Duplex trennt ein Blatt, das beidseitig leer ist.
 	Batch     bool
 	OCR       bool // Texterkennung, Aufrichten und Geradeziehen (nur PDF)
 	DropBlank bool // leere Seiten entfernen
@@ -224,25 +224,36 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 	if opts.Duplex {
 		label = "Vorderseite"
 	}
-	pages, err := s.scanPages(ctx, job, workdir, opts, 1, label)
+	fronts, err := s.scanPages(ctx, job, workdir, opts, 1, label)
 	if err != nil {
 		return err
 	}
-	s.setPages(job, len(pages))
+	s.setPages(job, len(fronts))
 
 	var notes []string
+	sheets := singleSheets(fronts)
 	if opts.Duplex {
-		pages, notes, err = s.scanBacks(ctx, job, workdir, opts, pages)
+		var backs []string
+		backs, notes, err = s.scanBacks(ctx, job, workdir, opts, fronts)
 		if err != nil {
 			return err
+		}
+		if len(backs) > 0 {
+			var ok bool
+			sheets, ok = pairSheets(fronts, backs)
+			if !ok {
+				notes = append(notes, fmt.Sprintf(
+					"Achtung: %d Vorderseiten, aber %d Rückseiten. Die Reihenfolge stimmt ab der Abweichung vermutlich nicht.",
+					len(fronts), len(backs)))
+			}
 		}
 	}
 
 	var docs [][]string
 	if opts.Batch {
 		s.setStep(job, "Dokumente trennen", 0)
-		var seps int
-		docs, seps = splitDocs(pages, func(p string) bool {
+		var seps, dropped int
+		docs, seps, dropped = splitSheets(sheets, func(p string) bool {
 			blank, _, err := isBlank(p, opts.Resolution, s.cfg.BlankMaxCells)
 			return err == nil && blank
 		})
@@ -250,6 +261,9 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 			return errors.New("Es wurden nur leere Seiten gescannt.")
 		}
 		notes = append(notes, fmt.Sprintf("%d Dokument(e) erkannt, %d Trennblatt/-blätter entfernt.", len(docs), seps))
+		if dropped > 0 {
+			notes = append(notes, fmt.Sprintf("%d leere Seite(n) entfernt.", dropped))
+		}
 		if len(opts.Names) > len(docs) {
 			notes = append(notes, fmt.Sprintf("Achtung: %d Namen angegeben, aber nur %d Dokument(e) erkannt. "+
 				"Fehlt ein Trennblatt oder wurde es nicht als leer erkannt?", len(opts.Names), len(docs)))
@@ -258,6 +272,7 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 				len(docs)-len(opts.Names)))
 		}
 	} else {
+		pages := flatten(sheets)
 		if opts.DropBlank {
 			s.setStep(job, "Leere Seiten suchen", 0)
 			var removed int
@@ -398,8 +413,9 @@ func (s *Station) storeAll(outs []outFile, userID string) error {
 	return nil
 }
 
-// scanBacks wartet, bis der Stapel umgedreht ist, scannt die Rueckseiten und
-// setzt alles in die richtige Reihenfolge.
+// scanBacks wartet, bis der Stapel umgedreht ist, und scannt die
+// Rueckseiten (in Scanreihenfolge, also umgekehrt). Ohne Rueckseiten
+// (uebersprungen, Zeitueberschreitung, Fehler) kommt nil zurueck.
 func (s *Station) scanBacks(ctx context.Context, job *Job, workdir string, opts ScanOptions, fronts []string) ([]string, []string, error) {
 	s.mu.Lock()
 	job.Waiting = true
@@ -423,10 +439,10 @@ func (s *Station) scanBacks(ctx context.Context, job *Job, workdir string, opts 
 		s.mu.Lock()
 		job.Waiting = false
 		s.mu.Unlock()
-		return fronts, []string{"Es wurde nicht umgedreht, nur die Vorderseiten wurden gespeichert."}, nil
+		return nil, []string{"Es wurde nicht umgedreht, nur die Vorderseiten wurden gespeichert."}, nil
 	}
 	if act == duplexSkip {
-		return fronts, nil, nil
+		return nil, nil, nil
 	}
 
 	backs, err := s.scanPages(ctx, job, workdir, opts, len(fronts)+1, "Rückseite")
@@ -436,16 +452,10 @@ func (s *Station) scanBacks(ctx context.Context, job *Job, workdir string, opts 
 		}
 		// Die Vorderseiten nicht verlieren, nur weil der zweite Durchgang
 		// scheiterte.
-		return fronts, []string{"Die Rückseiten konnten nicht gescannt werden (" + err.Error() + "), gespeichert sind nur die Vorderseiten."}, nil
+		return nil, []string{"Die Rückseiten konnten nicht gescannt werden (" + err.Error() + "), gespeichert sind nur die Vorderseiten."}, nil
 	}
 
-	all, ok := interleave(fronts, backs)
-	if !ok {
-		return all, []string{fmt.Sprintf(
-			"Achtung: %d Vorderseiten, aber %d Rückseiten. Die Reihenfolge stimmt ab der Abweichung vermutlich nicht.",
-			len(fronts), len(backs))}, nil
-	}
-	return all, nil, nil
+	return backs, nil, nil
 }
 
 // resultMessage formuliert die Nachricht zum Ende eines Auftrags.

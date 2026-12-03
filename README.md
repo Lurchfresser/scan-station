@@ -138,8 +138,13 @@ das Gerät umgekehrt den Dienst erreichen, und dann braucht es
   trennt, mehrere leere Blätter hintereinander oder am Anfang/Ende ergeben
   kein leeres Dokument. Die Namen (einer pro Zeile) gelten der Reihe nach,
   das oberste Dokument im Einzug bekommt den ersten. Dokumente ohne Namen
-  heißen `scan`, doppelte Namen bekommen `_2`, `_3`. Nur einseitig, denn
-  beim Umdrehen des Stapels kämen die Trennblätter durcheinander.
+  heißen `scan`, doppelte Namen bekommen `_2`, `_3`.
+* Das geht auch **doppelseitig** („mehrere Dokumente, doppelseitig“): Erst
+  laufen alle Vorderseiten durch, dann wird der Stapel umgedreht. Die
+  Vorderseiten legen die Reihenfolge der Blätter fest, die Rückseiten werden
+  ihnen zugeordnet. Ein Blatt trennt nur, wenn beide Seiten leer sind. Leere
+  Rückseiten fallen weg, einseitige und doppelseitige Blätter dürfen also
+  gemischt sein.
 * Uploads an Paperless bekommen den Tag aus `PAPERLESS_TAG` (Standard
   `scan-station`). Damit paperless-gpt die Texterkennung startet, muss es
   auf diesen Tag hören (`AUTO_OCR_TAG=scan-station`).

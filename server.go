@@ -283,9 +283,11 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	case "adf_duplex":
 		duplex = true
 	case "adf_batch":
-		// Stapelbetrieb gibt es nur einseitig: Beim Umdrehen kaemen die
-		// Trennblaetter zwischen Vorder- und Rueckseiten durcheinander.
 		batch = true
+	case "adf_batch_duplex":
+		// Die Vorderseiten legen die Reihenfolge der Blaetter fest, die
+		// Rueckseiten werden zugeordnet. Ein beidseitig leeres Blatt trennt.
+		batch, duplex = true, true
 	}
 
 	var names []string

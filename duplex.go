@@ -35,21 +35,39 @@ func (s *Station) DuplexAction(userID string, a duplexAction) bool {
 	}
 }
 
-// interleave setzt Vorder- und Rueckseiten zusammen. backs liegt in
+// pairSheets ordnet Vorder- und Rueckseiten den Blaettern zu: ein Eintrag
+// pro Blatt, erst die Vorder-, dann die Rueckseite. backs liegt in
 // Scanreihenfolge vor, also umgekehrt. Stimmen die Anzahlen nicht ueberein
-// (Doppeleinzug, Blatt vergessen), wird so weit wie moeglich verschraenkt
-// und der Rest angehaengt; ok ist dann false.
-func interleave(fronts, backs []string) (out []string, ok bool) {
-	n := len(fronts)
-	if len(backs) < n {
-		n = len(backs)
-	}
+// (Doppeleinzug, Blatt vergessen), wird so weit wie moeglich gepaart und der
+// Rest als einzelne Seiten angehaengt; ok ist dann false.
+func pairSheets(fronts, backs []string) (sheets [][]string, ok bool) {
+	n := min(len(fronts), len(backs))
 	for i := 0; i < n; i++ {
-		out = append(out, fronts[i], backs[len(backs)-1-i])
+		sheets = append(sheets, []string{fronts[i], backs[len(backs)-1-i]})
 	}
-	out = append(out, fronts[n:]...)
+	for _, f := range fronts[n:] {
+		sheets = append(sheets, []string{f})
+	}
 	for i := len(backs) - 1 - n; i >= 0; i-- {
-		out = append(out, backs[i])
+		sheets = append(sheets, []string{backs[i]})
 	}
-	return out, len(fronts) == len(backs)
+	return sheets, len(fronts) == len(backs)
+}
+
+// singleSheets macht aus einseitig gescannten Seiten je ein Blatt.
+func singleSheets(pages []string) [][]string {
+	sheets := make([][]string, len(pages))
+	for i, p := range pages {
+		sheets[i] = []string{p}
+	}
+	return sheets
+}
+
+// flatten reiht die Seiten aller Blaetter aneinander.
+func flatten(sheets [][]string) []string {
+	var out []string
+	for _, sh := range sheets {
+		out = append(out, sh...)
+	}
+	return out
 }

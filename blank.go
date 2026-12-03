@@ -133,13 +133,22 @@ func dropBlank(pages []string, dpi, maxCells int) (kept []string, removed int) {
 	return kept, removed
 }
 
-// splitDocs teilt einen Stapel an leeren Seiten in einzelne Dokumente. Die
-// leeren Seiten selbst fallen weg. Mehrere leere Blaetter hintereinander,
-// ein Trennblatt ganz vorne oder ganz hinten ergeben kein leeres Dokument.
-func splitDocs(pages []string, blank func(string) bool) (docs [][]string, separators int) {
+// splitSheets teilt einen Stapel an leeren Blaettern in einzelne Dokumente.
+// Ein Blatt trennt, wenn alle seine Seiten leer sind; beim doppelseitigen
+// Scan also Vorder- und Rueckseite. Trennblaetter fallen weg, ebenso leere
+// Seiten in den Dokumenten (Rueckseiten einseitig bedruckter Blaetter);
+// deren Zahl steht in dropped. Mehrere Trennblaetter hintereinander, eines
+// ganz vorne oder ganz hinten ergeben kein leeres Dokument.
+func splitSheets(sheets [][]string, blank func(string) bool) (docs [][]string, separators, dropped int) {
 	var cur []string
-	for _, p := range pages {
-		if blank(p) {
+	for _, sh := range sheets {
+		var content []string
+		for _, p := range sh {
+			if !blank(p) {
+				content = append(content, p)
+			}
+		}
+		if len(content) == 0 {
 			separators++
 			if len(cur) > 0 {
 				docs = append(docs, cur)
@@ -147,10 +156,11 @@ func splitDocs(pages []string, blank func(string) bool) (docs [][]string, separa
 			}
 			continue
 		}
-		cur = append(cur, p)
+		dropped += len(sh) - len(content)
+		cur = append(cur, content...)
 	}
 	if len(cur) > 0 {
 		docs = append(docs, cur)
 	}
-	return docs, separators
+	return docs, separators, dropped
 }
