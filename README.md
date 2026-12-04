@@ -145,6 +145,16 @@ das Gerät umgekehrt den Dienst erreichen, und dann braucht es
   ihnen zugeordnet. Ein Blatt trennt nur, wenn beide Seiten leer sind. Leere
   Rückseiten fallen weg, einseitige und doppelseitige Blätter dürfen also
   gemischt sein.
+* **Anzahl Blätter** (optional, nur Einzug): Wer angibt, wie viele Blätter im
+  Einzug liegen (bei mehreren Dokumenten mit Trennblättern), bekommt eine
+  Warnung, wenn mehr oder weniger eingezogen wurden, etwa weil das Gerät zwei
+  Blätter auf einmal gegriffen hat. Beim Doppelseitig-Scan erscheint sie schon
+  beim Umdrehen, sodass man noch abbrechen kann.
+* Geht ein Scan an Paperless und stimmt die Blattzahl nicht (oder passen
+  Vorder- und Rückseiten nicht zusammen), wird nicht automatisch gesendet.
+  Die Station fragt per Matrix und auf der Seite nach: „senden“ oder
+  „behalten“. Der Scan liegt solange schon zum Download bereit. Ohne Antwort
+  wird er nach 30 Minuten nicht gesendet.
 * Uploads an Paperless bekommen den Tag aus `PAPERLESS_TAG` (Standard
   `scan-station`). Damit paperless-gpt die Texterkennung startet, muss es
   auf diesen Tag hören (`AUTO_OCR_TAG=scan-station`).

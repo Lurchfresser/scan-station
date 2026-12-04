@@ -173,6 +173,18 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 
 // HandleCommand setzt Matrix-Befehle fuer die Station um.
 func (s *Station) HandleCommand(userID, cmd string) string {
+	if job := s.Snapshot(); job.Confirm && job.UserID == userID {
+		switch cmd {
+		case "senden", "ja", "ok", "weiter", "hochladen", "paperless", "trotzdem":
+			if s.ConfirmUpload(userID, true) {
+				return "📤 Wird an Paperless gesendet."
+			}
+		case "behalten", "nein", "fertig", "ohne", "skip", "nicht":
+			if s.ConfirmUpload(userID, false) {
+				return "📁 Nicht an Paperless gesendet, der Scan liegt zum Download bereit."
+			}
+		}
+	}
 	switch cmd {
 	case "weiter", "w", "ja", "ok", "rückseiten", "rueckseiten", "go", "los":
 		if s.DuplexAction(userID, duplexContinue) {
@@ -198,6 +210,8 @@ func (s *Station) HandleCommand(userID, cmd string) string {
 			return "Der Scanner ist frei."
 		case job.UserID != userID:
 			return fmt.Sprintf("%s scannt gerade.", job.UserName)
+		case job.Confirm:
+			return "Wartet auf deine Entscheidung: Antworte „senden“ (an Paperless) oder „behalten“ (nur Download)."
 		case job.Waiting:
 			return fmt.Sprintf("Wartet aufs Umdrehen (%d Vorderseiten). Antworte „weiter“ oder „fertig“.", job.Fronts)
 		default:
@@ -205,7 +219,7 @@ func (s *Station) HandleCommand(userID, cmd string) string {
 		}
 	case "hilfe", "help", "befehle", "":
 		return "Befehle: „weiter“ (Rückseiten scannen), „fertig“ (ohne Rückseiten), " +
-			"„abbrechen“, „status“."
+			"„senden“/„behalten“ (auffälliger Scan an Paperless oder nicht), „abbrechen“, „status“."
 	}
 	return "Das verstehe ich nicht. Schreib „hilfe“ für die Befehle."
 }

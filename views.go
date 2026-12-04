@@ -239,6 +239,7 @@ const mainHTML = `<!DOCTYPE html>
       <p><strong>Vorderseiten fertig (<span id="flipCount">0</span>).</strong>
         Nimm den Stapel aus der Ablage, dreh ihn als Ganzes um, ohne die
         Reihenfolge zu ändern, und leg ihn wieder in den Einzug.</p>
+      <p class="msg bad" id="flipWarn" hidden></p>
       <div class="row">
         <form method="post" action="/duplex">
           <input type="hidden" name="action" value="continue">
@@ -247,6 +248,21 @@ const mainHTML = `<!DOCTYPE html>
         <form method="post" action="/duplex">
           <input type="hidden" name="action" value="skip">
           <button class="secondary" type="submit">Ohne Rückseiten fertig</button>
+        </form>
+      </div>
+    </div>
+    <div class="flip" id="confirmBox" hidden>
+      <p class="msg bad" id="confirmWarn"></p>
+      <p><strong>Trotzdem an Paperless senden?</strong> Der Scan liegt unten
+        schon zum Download bereit, dort kannst du ihn prüfen.</p>
+      <div class="row">
+        <form method="post" action="/confirm">
+          <input type="hidden" name="action" value="send">
+          <button type="submit">An Paperless senden</button>
+        </form>
+        <form method="post" action="/confirm">
+          <input type="hidden" name="action" value="keep">
+          <button class="secondary" type="submit">Nicht senden</button>
         </form>
       </div>
     </div>
@@ -299,6 +315,15 @@ const mainHTML = `<!DOCTYPE html>
     <label class="check" id="ocrRow"><input type="checkbox" name="ocr" value="1" checked>
       Texterkennung (durchsuchbar, Seiten aufrichten und gerade ziehen)</label>
     {{end}}
+
+    <div id="expectedRow">
+      <label for="expected">Anzahl Blätter im Einzug (optional)</label>
+      <input id="expected" name="expected" type="number" min="1" max="1000"
+             inputmode="numeric" placeholder="z. B. 12">
+      <p class="muted">Zur Kontrolle: Zieht das Gerät mehrere Blätter auf
+        einmal ein, fehlen Seiten. Mit der Anzahl gibt es dann eine Warnung.
+        <span id="expectedBatchHint" hidden>Trennblätter mitzählen.</span></p>
+    </div>
 
     <div id="prefixRow">
       <label for="prefix">Name</label>
@@ -421,6 +446,18 @@ async function poll() {
     updateThumbs(s);
     flipBox.hidden = !s.waiting;
     document.getElementById('flipCount').textContent = s.fronts;
+    // Beim Warten auf die Paperless-Entscheidung einmal neu laden, damit
+    // die schon abgelegten Dateien in der Liste unten erscheinen.
+    if (s.confirm && sessionStorage.getItem('confirmShown') !== s.job) {
+      sessionStorage.setItem('confirmShown', s.job);
+      location.reload();
+      return;
+    }
+    document.getElementById('confirmBox').hidden = !s.confirm;
+    document.getElementById('confirmWarn').textContent = s.warn || 'Die Zahl der Vorder- und Rückseiten passt nicht zusammen.';
+    var fw = document.getElementById('flipWarn');
+    fw.hidden = !s.warn;
+    fw.textContent = s.warn ? s.warn + ' Wenn du neu scannen willst, brich den Auftrag ab.' : '';
     setTimeout(poll, 2000);
     return;
   }
@@ -470,6 +507,8 @@ if (srcSel) {
   var syncSource = function () {
     var batch = srcSel.value.indexOf('adf_batch') === 0;
     document.getElementById('batchDuplexHint').hidden = srcSel.value !== 'adf_batch_duplex';
+    document.getElementById('expectedRow').hidden = srcSel.value === 'flatbed';
+    document.getElementById('expectedBatchHint').hidden = !batch;
     document.getElementById('prefixRow').hidden = batch;
     document.getElementById('namesRow').hidden = !batch;
     document.getElementById('blankRow').hidden = batch;

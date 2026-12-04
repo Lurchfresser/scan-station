@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -150,5 +151,17 @@ func TestSplitNames(t *testing.T) {
 	long := cleanName("Überweisungsbestätigung der Krankenkasse")
 	if len(long) > 32 || !validPrefix.MatchString(long) {
 		t.Fatalf("zu lang oder ungueltig: %q", long)
+	}
+}
+
+func TestCountWarning(t *testing.T) {
+	if countWarning(5, 0, false) != "" || countWarning(5, 5, true) != "" {
+		t.Fatal("ohne Abweichung keine Warnung erwartet")
+	}
+	if w := countWarning(4, 5, true); !strings.Contains(w, "nur 4 Vorderseiten") {
+		t.Fatalf("zu wenig: %q", w)
+	}
+	if w := countWarning(6, 5, false); !strings.Contains(w, "6 Seiten") {
+		t.Fatalf("zu viel: %q", w)
 	}
 }

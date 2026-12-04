@@ -42,7 +42,11 @@ type ScanOptions struct {
 	Names []string
 	// Batch: mehrere Dokumente in einem Durchgang, getrennt durch je ein
 	// leeres Blatt. Mit Duplex trennt ein Blatt, das beidseitig leer ist.
-	Batch     bool
+	Batch bool
+	// Expected ist die erwartete Zahl Blaetter im Einzug (mit Trennblaettern),
+	// 0 = keine Angabe. Weicht die Zahl der Vorderseiten ab, gibt es eine
+	// Warnung, denn das Geraet zieht manchmal mehrere Blaetter auf einmal ein.
+	Expected  int
 	OCR       bool // Texterkennung, Aufrichten und Geradeziehen (nur PDF)
 	DropBlank bool // leere Seiten entfernen
 }
@@ -75,6 +79,12 @@ type Job struct {
 	Finished time.Time `json:"finished"`
 	Waiting  bool      `json:"waiting"` // wartet auf das Umdrehen des Stapels
 	Fronts   int       `json:"fronts"`  // Anzahl Vorderseiten beim Doppelseitig-Scan
+	// CountWarn ist gesetzt, wenn weniger oder mehr Blaetter eingezogen
+	// wurden als angegeben. Wird schon beim Umdrehen angezeigt.
+	CountWarn string `json:"count_warn"`
+	// Confirm: wartet auf die Entscheidung, ob ein auffaelliger Scan
+	// trotzdem an Paperless geht.
+	Confirm bool `json:"confirm"`
 
 	// Von der Person selbst abgebrochen: dann keine Fehlermeldung schicken.
 	canceled bool
@@ -96,6 +106,7 @@ type Station struct {
 
 	previewMu sync.Mutex
 	flip      chan duplexAction
+	confirm   chan bool // Antwort auf "trotzdem an Paperless senden?"
 
 	notify    *Notifier  // nil, wenn Matrix nicht eingerichtet ist
 	paperless *Paperless // nil, wenn Paperless nicht eingerichtet ist
@@ -144,6 +155,7 @@ func (s *Station) Start(u User, opts ScanOptions) error {
 	s.busy = true
 	s.cancel = cancel
 	s.flip = make(chan duplexAction, 1)
+	s.confirm = make(chan bool, 1)
 	s.mu.Unlock()
 
 	go func() {
@@ -167,6 +179,8 @@ func (s *Station) Start(u User, opts ScanOptions) error {
 		s.busy = false
 		s.cancel = nil
 		s.flip = nil
+		s.confirm = nil
+		job.Confirm = false
 		job.Waiting = false
 
 		if !job.canceled {
@@ -231,20 +245,32 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 	s.setPages(job, len(fronts))
 
 	var notes []string
+	// suspect sammelt Hinweise auf falsch eingezogene Blaetter. Dann geht
+	// nichts ungefragt an Paperless.
+	var suspect []string
+	if warn := countWarning(len(fronts), opts.Expected, opts.Duplex); warn != "" {
+		s.mu.Lock()
+		job.CountWarn = warn
+		s.mu.Unlock()
+		notes = append(notes, warn)
+		suspect = append(suspect, warn)
+	}
 	sheets := singleSheets(fronts)
 	if opts.Duplex {
-		var backs []string
-		backs, notes, err = s.scanBacks(ctx, job, workdir, opts, fronts)
+		backs, backNotes, err := s.scanBacks(ctx, job, workdir, opts, fronts)
 		if err != nil {
 			return err
 		}
+		notes = append(notes, backNotes...)
 		if len(backs) > 0 {
 			var ok bool
 			sheets, ok = pairSheets(fronts, backs)
 			if !ok {
-				notes = append(notes, fmt.Sprintf(
-					"Achtung: %d Vorderseiten, aber %d Rückseiten. Die Reihenfolge stimmt ab der Abweichung vermutlich nicht.",
-					len(fronts), len(backs)))
+				warn := fmt.Sprintf(
+					"⚠️ %d Vorderseiten, aber %d Rückseiten. Die Reihenfolge stimmt ab der Abweichung vermutlich nicht.",
+					len(fronts), len(backs))
+				notes = append(notes, warn)
+				suspect = append(suspect, warn)
 			}
 		}
 	}
@@ -356,6 +382,18 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 		if s.paperless == nil {
 			return errors.New("Paperless ist nicht eingerichtet. Der Scan liegt hier zum Download bereit.")
 		}
+		if len(suspect) > 0 {
+			send, err := s.askUpload(ctx, job, suspect)
+			if err != nil {
+				return err
+			}
+			if !send {
+				s.mu.Lock()
+				job.Note = strings.TrimSpace(job.Note + " Nicht an Paperless gesendet, der Scan liegt hier zum Download bereit.")
+				s.mu.Unlock()
+				return nil
+			}
+		}
 		s.setStep(job, "An Paperless senden", 0)
 		tags, err := s.paperless.TagIDs(ctx)
 		if err != nil {
@@ -423,12 +461,17 @@ func (s *Station) scanBacks(ctx context.Context, job *Job, workdir string, opts 
 	job.Step = "Stapel umdrehen und erneut einlegen"
 	job.Progress = 0
 	flip := s.flip
+	warn := job.CountWarn
 	s.mu.Unlock()
 
-	s.notify.Notify(job.UserID, fmt.Sprintf(
+	msg := fmt.Sprintf(
 		"🔄 Vorderseiten fertig (%d). Stapel aus der Ablage nehmen, als Ganzes umdrehen "+
 			"und wieder einlegen. Dann hier „weiter“ antworten (oder „fertig“ ohne Rückseiten).",
-		len(fronts))+s.notify.link())
+		len(fronts))
+	if warn != "" {
+		msg += "\n" + warn + " Wenn du neu scannen willst, brich den Auftrag ab."
+	}
+	s.notify.Notify(job.UserID, msg+s.notify.link())
 
 	var act duplexAction
 	select {
@@ -456,6 +499,76 @@ func (s *Station) scanBacks(ctx context.Context, job *Job, workdir string, opts 
 	}
 
 	return backs, nil, nil
+}
+
+// Ohne Antwort geht ein auffaelliger Scan nach dieser Zeit nicht an
+// Paperless, damit das Geraet nicht ewig blockiert ist.
+const confirmWait = 30 * time.Minute
+
+// askUpload fragt, ob ein auffaelliger Scan trotzdem an Paperless gehen
+// soll. Die Dateien liegen da schon in der Download-Ablage zum Pruefen.
+func (s *Station) askUpload(ctx context.Context, job *Job, reasons []string) (bool, error) {
+	s.mu.Lock()
+	job.Confirm = true
+	job.Step = "Warte auf Entscheidung: trotzdem an Paperless senden?"
+	job.Progress = 0
+	ch := s.confirm
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		job.Confirm = false
+		s.mu.Unlock()
+	}()
+
+	s.notify.Notify(job.UserID, strings.Join(reasons, "\n")+
+		"\n❓ Soll der Scan trotzdem an Paperless? Antworte „senden“ oder „behalten“ "+
+		"(dann bleibt er nur hier zum Download). Ohne Antwort wird er nach 30 Minuten nicht gesendet."+
+		s.notify.link())
+
+	select {
+	case send := <-ch:
+		return send, nil
+	case <-ctx.Done():
+		return false, errors.New("Der Scan wurde abgebrochen oder hat zu lange gedauert. Er liegt hier zum Download bereit.")
+	case <-time.After(confirmWait):
+		return false, nil
+	}
+}
+
+// ConfirmUpload beantwortet die Frage aus askUpload. Nur die Person, der
+// der Auftrag gehoert, darf das.
+func (s *Station) ConfirmUpload(userID string, send bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.busy || s.job == nil || s.job.UserID != userID || !s.job.Confirm || s.confirm == nil {
+		return false
+	}
+	select {
+	case s.confirm <- send:
+		s.job.Confirm = false
+		return true
+	default:
+		return false
+	}
+}
+
+// countWarning meldet, wenn die Zahl der eingezogenen Blaetter nicht der
+// angegebenen entspricht. Beim Doppelseitig-Scan zaehlen die Vorderseiten.
+func countWarning(got, want int, duplex bool) string {
+	if want <= 0 || got == want {
+		return ""
+	}
+	what := "Seiten"
+	if duplex {
+		what = "Vorderseiten"
+	}
+	if got < want {
+		return fmt.Sprintf("⚠️ %d Blätter angegeben, aber nur %d %s gescannt. "+
+			"Vermutlich wurden mehrere Blätter auf einmal eingezogen, dann fehlen Seiten "+
+			"und die Trennung in Dokumente stimmt eventuell nicht.", want, got, what)
+	}
+	return fmt.Sprintf("⚠️ %d Blätter angegeben, aber %d %s gescannt. "+
+		"Lag ein Blatt zu viel im Einzug?", want, got, what)
 }
 
 // resultMessage formuliert die Nachricht zum Ende eines Auftrags.

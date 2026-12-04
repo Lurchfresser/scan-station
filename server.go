@@ -64,6 +64,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/delete", s.handleDelete)
 	mux.HandleFunc("/preview/", s.handlePreview)
 	mux.HandleFunc("/duplex", s.handleDuplex)
+	mux.HandleFunc("/confirm", s.handleConfirm)
 	mux.HandleFunc("/favicon.svg", handleIcon(faviconSVG, "image/svg+xml"))
 	// Manche Browser fragen ohne Hinweis im HTML nach /favicon.ico; PNG
 	// unter diesem Namen verstehen alle.
@@ -290,6 +291,16 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		batch, duplex = true, true
 	}
 
+	expected := 0
+	if v := strings.TrimSpace(r.FormValue("expected")); v != "" && source == sourceADF {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxExpected {
+			redirectErr(w, r, fmt.Sprintf("Die Anzahl der Blätter muss eine Zahl von 1 bis %d sein.", maxExpected))
+			return
+		}
+		expected = n
+	}
+
 	var names []string
 	if batch {
 		names = splitNames(r.FormValue("names"))
@@ -321,6 +332,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		Mode: mode, Resolution: res, Source: source, Names: names, Output: output,
 		Duplex:    duplex,
 		Batch:     batch,
+		Expected:  expected,
 		OCR:       r.FormValue("ocr") == "1",
 		DropBlank: r.FormValue("drop_blank") == "1",
 	}
@@ -328,8 +340,8 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		redirectErr(w, r, "Es läuft gerade ein anderer Scan. Bitte warten, das Gerät kann nur einen Auftrag auf einmal.")
 		return
 	}
-	log.Printf("Auftrag gestartet von %s: %s, %d dpi, %s, doppelseitig=%v, Stapel=%v, %s, OCR=%v, Leerseiten weg=%v, Namen=%v",
-		u.ID, mode, res, source, duplex, batch, output, opts.OCR, opts.DropBlank, names)
+	log.Printf("Auftrag gestartet von %s: %s, %d dpi, %s, doppelseitig=%v, Stapel=%v, Blätter=%d, %s, OCR=%v, Leerseiten weg=%v, Namen=%v",
+		u.ID, mode, res, source, duplex, batch, expected, output, opts.OCR, opts.DropBlank, names)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -364,6 +376,8 @@ type statusResponse struct {
 	Done     int      `json:"done"`
 	Waiting  bool     `json:"waiting"`
 	Fronts   int      `json:"fronts"`
+	Warn     string   `json:"warn"`
+	Confirm  bool     `json:"confirm"`
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -388,6 +402,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp.Job = job.ID
 		resp.Waiting = job.Waiting
 		resp.Fronts = job.Fronts
+		resp.Warn = job.CountWarn
+		resp.Confirm = job.Confirm
 		if job.State == StateRunning {
 			resp.Done = s.st.CompletedPages(u.ID)
 		}
@@ -447,6 +463,21 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/?info="+urlEncode("Datei gelöscht."), http.StatusSeeOther)
 }
 
+// handleConfirm beantwortet, ob ein auffaelliger Scan trotzdem an
+// Paperless geht: action=send oder action=keep.
+func (s *Server) handleConfirm(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.currentUser(r)
+	if !ok || r.Method != http.MethodPost {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if !s.st.ConfirmUpload(u.ID, r.FormValue("action") == "send") {
+		redirectErr(w, r, "Es wartet gerade kein eigener Scan auf eine Entscheidung.")
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 // handleDuplex setzt einen wartenden Doppelseitig-Auftrag fort:
 // action=continue scannt die Rueckseiten, action=skip schliesst ohne ab.
 func (s *Server) handleDuplex(w http.ResponseWriter, r *http.Request) {
@@ -503,6 +534,9 @@ func (s *Server) isHTTPS(r *http.Request) bool {
 }
 
 const maxBatchNames = 100
+
+// Mehr Blaetter fasst kein Einzug; schuetzt nur vor Unsinn im Formular.
+const maxExpected = 1000
 
 // splitNames liest die Namen fuer den Stapelbetrieb: einer pro Zeile oder
 // durch Komma bzw. Semikolon getrennt. Leere Eintraege fallen weg; jeder
