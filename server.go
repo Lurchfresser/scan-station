@@ -238,7 +238,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Secure:   s.isHTTPS(r),
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	next := safeNext(r.FormValue("next"))
+	if next == "" {
+		next = "/"
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// safeNext laesst als Ziel nach der Anmeldung nur Downloads auf dieser
+// Seite zu, damit der Parameter nicht auf fremde Seiten umleitet.
+func safeNext(next string) string {
+	if !strings.HasPrefix(next, "/download/") || strings.ContainsAny(next, "\\\r\n") {
+		return ""
+	}
+	return next
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -424,7 +437,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.currentUser(r)
 	if !ok {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		// Link aus Matrix ohne Anmeldung: nach dem Login hierher zurueck.
+		http.Redirect(w, r, "/?next="+urlEncode(r.URL.RequestURI()), http.StatusSeeOther)
 		return
 	}
 
@@ -440,7 +454,13 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Content-Type", "application/pdf")
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	// ?view=1 zeigt die Datei im Browser an (Links aus Matrix), sonst
+	// wird sie heruntergeladen.
+	disp := "attachment"
+	if r.URL.Query().Get("view") == "1" {
+		disp = "inline"
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename=%q", disp, name))
 	http.ServeFile(w, r, path)
 }
 

@@ -513,6 +513,7 @@ func (s *Station) askUpload(ctx context.Context, job *Job, reasons []string) (bo
 	job.Step = "Warte auf Entscheidung: trotzdem an Paperless senden?"
 	job.Progress = 0
 	ch := s.confirm
+	files := append([]string(nil), job.Files...)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -523,7 +524,7 @@ func (s *Station) askUpload(ctx context.Context, job *Job, reasons []string) (bo
 	s.notify.Notify(job.UserID, strings.Join(reasons, "\n")+
 		"\n❓ Soll der Scan trotzdem an Paperless? Antworte „senden“ oder „behalten“ "+
 		"(dann bleibt er nur hier zum Download). Ohne Antwort wird er nach 30 Minuten nicht gesendet."+
-		s.notify.link())
+		previewLinks(s.notify.fileLinks(files))+s.notify.link())
 
 	select {
 	case send := <-ch:
@@ -533,6 +534,13 @@ func (s *Station) askUpload(ctx context.Context, job *Job, reasons []string) (bo
 	case <-time.After(confirmWait):
 		return false, nil
 	}
+}
+
+func previewLinks(links string) string {
+	if links == "" {
+		return ""
+	}
+	return "\n\nZum Prüfen ansehen:" + links
 }
 
 // ConfirmUpload beantwortet die Frage aus askUpload. Nur die Person, der

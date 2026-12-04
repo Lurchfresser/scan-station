@@ -95,6 +95,25 @@ func (n *Notifier) link() string {
 	return "\n" + n.publicURL + "/"
 }
 
+// maxFileLinks begrenzt die Links pro Nachricht (bei PNG eine Datei pro Seite).
+const maxFileLinks = 10
+
+// fileLinks liefert Links zum Ansehen der Dateien im Browser, je eine Zeile.
+func (n *Notifier) fileLinks(names []string) string {
+	if n == nil || n.publicURL == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i, name := range names {
+		if i == maxFileLinks {
+			fmt.Fprintf(&b, "\n… und %d weitere", len(names)-maxFileLinks)
+			break
+		}
+		b.WriteString("\n" + n.publicURL + "/download/" + url.PathEscape(name) + "?view=1")
+	}
+	return b.String()
+}
+
 func (n *Notifier) send(ctx context.Context, mxid, text string) error {
 	// Nur ein Versand auf einmal, damit fuer eine Person nicht zwei Raeume
 	// gleichzeitig entstehen.

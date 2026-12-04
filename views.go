@@ -16,6 +16,7 @@ type fileView struct {
 type loginData struct {
 	Users []User
 	Error string
+	Next  string // Ziel nach der Anmeldung, etwa ein Link aus Matrix
 }
 
 type mainData struct {
@@ -44,7 +45,7 @@ var (
 func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, errMsg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := loginTmpl.Execute(w, loginData{Users: s.cfg.Users, Error: errMsg}); err != nil {
+	if err := loginTmpl.Execute(w, loginData{Users: s.cfg.Users, Error: errMsg, Next: safeNext(r.FormValue("next"))}); err != nil {
 		log.Printf("Vorlage login: %v", err)
 	}
 }
@@ -174,6 +175,7 @@ const loginHTML = `<!DOCTYPE html>
   <h1>Scanner</h1>
   {{if .Error}}<div class="msg bad">{{.Error}}</div>{{end}}
   <form class="card" method="post" action="/login">
+    {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
     <label for="user">Wer bist du?</label>
     <select id="user" name="user">
       {{range .Users}}<option value="{{.ID}}">{{.Name}}</option>{{end}}

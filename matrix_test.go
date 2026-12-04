@@ -203,3 +203,30 @@ func TestCommandWord(t *testing.T) {
 		}
 	}
 }
+
+func TestFileLinks(t *testing.T) {
+	n := &Notifier{publicURL: "https://scan.example.org"}
+	got := n.fileLinks([]string{"Arztbrief_2026-12-04_1500.pdf", "a b.pdf"})
+	want := "\nhttps://scan.example.org/download/Arztbrief_2026-12-04_1500.pdf?view=1" +
+		"\nhttps://scan.example.org/download/a%20b.pdf?view=1"
+	if got != want {
+		t.Fatalf("fileLinks = %q", got)
+	}
+	if (&Notifier{}).fileLinks([]string{"x.pdf"}) != "" {
+		t.Fatal("ohne öffentliche Adresse keine Links erwartet")
+	}
+}
+
+func TestSafeNext(t *testing.T) {
+	for in, want := range map[string]string{
+		"/download/x.pdf?view=1": "/download/x.pdf?view=1",
+		"https://evil.example":   "",
+		"//evil.example":         "",
+		"/":                      "",
+		"/download/x\r\nX: y":    "",
+	} {
+		if got := safeNext(in); got != want {
+			t.Errorf("safeNext(%q) = %q, erwartet %q", in, got, want)
+		}
+	}
+}
