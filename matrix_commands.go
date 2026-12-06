@@ -186,11 +186,16 @@ func (s *Station) HandleCommand(userID, cmd string) string {
 		}
 	}
 	switch cmd {
-	case "weiter", "w", "ja", "ok", "rückseiten", "rueckseiten", "go", "los":
+	case "weiter", "w", "ja", "ok", "rückseiten", "rueckseiten", "go", "los", "nochmal", "erneut", "wiederholen":
 		if s.DuplexAction(userID, duplexContinue) {
 			return "▶️ Rückseiten werden gescannt."
 		}
 		return "Es wartet gerade kein Scan von dir auf die Rückseiten."
+	case "behalten", "trotzdem", "nehmen":
+		if s.DuplexAction(userID, duplexAccept) {
+			return "✅ Die Rückseiten werden trotz falscher Anzahl genommen."
+		}
+		return "Es gibt gerade keine Rückseiten von dir, die man behalten könnte."
 	case "fertig", "ohne", "nein", "skip":
 		if s.DuplexAction(userID, duplexSkip) {
 			return "⏹️ Wird ohne Rückseiten fertiggestellt."
@@ -212,13 +217,16 @@ func (s *Station) HandleCommand(userID, cmd string) string {
 			return fmt.Sprintf("%s scannt gerade.", job.UserName)
 		case job.Confirm:
 			return "Wartet auf deine Entscheidung: Antworte „senden“ (an Paperless) oder „behalten“ (nur Download)."
+		case job.Waiting && job.FlipProblem != "":
+			return "Rückseiten fehlgeschlagen: " + job.FlipProblem + " Antworte „nochmal“ oder „fertig“."
 		case job.Waiting:
 			return fmt.Sprintf("Wartet aufs Umdrehen (%d Vorderseiten). Antworte „weiter“ oder „fertig“.", job.Fronts)
 		default:
 			return fmt.Sprintf("%s (%d %%), bisher %d Seite(n).", job.Step, job.Progress, job.Pages)
 		}
 	case "hilfe", "help", "befehle", "":
-		return "Befehle: „weiter“ (Rückseiten scannen), „fertig“ (ohne Rückseiten), " +
+		return "Befehle: „weiter“/„nochmal“ (Rückseiten scannen), „fertig“ (ohne Rückseiten), " +
+			"„behalten“ (Rückseiten trotz falscher Anzahl), " +
 			"„senden“/„behalten“ (auffälliger Scan an Paperless oder nicht), „abbrechen“, „status“."
 	}
 	return "Das verstehe ich nicht. Schreib „hilfe“ für die Befehle."

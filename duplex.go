@@ -12,6 +12,7 @@ type duplexAction int
 const (
 	duplexContinue duplexAction = iota // Rueckseiten scannen
 	duplexSkip                         // ohne Rueckseiten fertigstellen
+	duplexAccept                       // Rueckseiten trotz falscher Anzahl nehmen
 )
 
 // So lange wartet der Auftrag auf das Umdrehen, danach wird er mit den
@@ -24,6 +25,9 @@ func (s *Station) DuplexAction(userID string, a duplexAction) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.busy || s.job == nil || s.job.UserID != userID || !s.job.Waiting || s.flip == nil {
+		return false
+	}
+	if a == duplexAccept && !s.job.CanAccept {
 		return false
 	}
 	select {

@@ -238,6 +238,7 @@ const mainHTML = `<!DOCTYPE html>
     <progress id="statusBar" max="100" value="0"></progress>
     <p class="muted" id="statusMeta"></p>
     <div class="flip" id="flipBox" hidden>
+      <p class="msg bad" id="flipProblem" hidden></p>
       <p><strong>Vorderseiten fertig (<span id="flipCount">0</span>).</strong>
         Nimm den Stapel aus der Ablage, dreh ihn als Ganzes um, ohne die
         Reihenfolge zu ändern, und leg ihn wieder in den Einzug.</p>
@@ -245,7 +246,11 @@ const mainHTML = `<!DOCTYPE html>
       <div class="row">
         <form method="post" action="/duplex">
           <input type="hidden" name="action" value="continue">
-          <button type="submit">Rückseiten scannen</button>
+          <button type="submit" id="flipGo">Rückseiten scannen</button>
+        </form>
+        <form method="post" action="/duplex" id="flipAccept" hidden>
+          <input type="hidden" name="action" value="accept">
+          <button class="secondary" type="submit">Diese Rückseiten trotzdem nehmen</button>
         </form>
         <form method="post" action="/duplex">
           <input type="hidden" name="action" value="skip">
@@ -280,9 +285,9 @@ const mainHTML = `<!DOCTYPE html>
 
     <label for="source">Vorlage</label>
     <select id="source" name="source">
-      <option value="adf">Einzug, einseitig</option>
-      <option value="adf_duplex">Einzug, doppelseitig (Stapel wird umgedreht)</option>
-      <option value="adf_batch">Einzug, mehrere Dokumente, einseitig (leeres Blatt trennt)</option>
+      <option value="adf_batch" selected>Einzug, mehrere Dokumente, einseitig (leeres Blatt trennt)</option>
+      <option value="adf">Einzug, ein Dokument, einseitig</option>
+      <option value="adf_duplex">Einzug, ein Dokument, doppelseitig (Stapel wird umgedreht)</option>
       <option value="adf_batch_duplex">Einzug, mehrere Dokumente, doppelseitig (leeres Blatt trennt, Stapel wird umgedreht)</option>
       <option value="flatbed">Glas (eine Seite)</option>
     </select>
@@ -311,7 +316,7 @@ const mainHTML = `<!DOCTYPE html>
       <option value="png">Einzelne Bilder (PNG, eine Datei pro Seite)</option>
     </select>
 
-    <label class="check" id="blankRow"><input type="checkbox" name="drop_blank" value="1" checked>
+    <label class="check" id="blankRow" hidden><input type="checkbox" name="drop_blank" value="1" checked>
       Leere Seiten entfernen</label>
     {{if .CanOCR}}
     <label class="check" id="ocrRow"><input type="checkbox" name="ocr" value="1" checked>
@@ -324,14 +329,14 @@ const mainHTML = `<!DOCTYPE html>
              inputmode="numeric" placeholder="z. B. 12">
       <p class="muted">Zur Kontrolle: Zieht das Gerät mehrere Blätter auf
         einmal ein, fehlen Seiten. Mit der Anzahl gibt es dann eine Warnung.
-        <span id="expectedBatchHint" hidden>Trennblätter mitzählen.</span></p>
+        <span id="expectedBatchHint">Trennblätter mitzählen.</span></p>
     </div>
 
-    <div id="prefixRow">
+    <div id="prefixRow" hidden>
       <label for="prefix">Name</label>
       <input id="prefix" name="prefix" type="text" value="scan" maxlength="32">
     </div>
-    <div id="namesRow" hidden>
+    <div id="namesRow">
       <label for="names">Namen der Dokumente, einer pro Zeile</label>
       <textarea id="names" name="names" rows="4"
                 placeholder="Rechnung_Strom&#10;Kontoauszug&#10;Arztbrief"></textarea>
@@ -448,6 +453,11 @@ async function poll() {
     updateThumbs(s);
     flipBox.hidden = !s.waiting;
     document.getElementById('flipCount').textContent = s.fronts;
+    var fp = document.getElementById('flipProblem');
+    fp.hidden = !s.flip_problem;
+    fp.textContent = s.flip_problem ? s.flip_problem + ' Die Vorderseiten sind gesichert.' : '';
+    document.getElementById('flipGo').textContent = s.flip_problem ? 'Rückseiten nochmal scannen' : 'Rückseiten scannen';
+    document.getElementById('flipAccept').hidden = !s.can_accept;
     // Beim Warten auf die Paperless-Entscheidung einmal neu laden, damit
     // die schon abgelegten Dateien in der Liste unten erscheinen.
     if (s.confirm && sessionStorage.getItem('confirmShown') !== s.job) {

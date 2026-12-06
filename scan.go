@@ -14,12 +14,19 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// Ein Auftrag darf hoechstens so lange laufen. Das Geraet braucht pro Seite
-// mehrere Minuten, deshalb ist die Grenze bewusst hoch.
-const jobTimeout = 90 * time.Minute
+// Ein Auftrag hat keine Gesamtfrist: Ein Stapel in Farbe mit 300 dpi
+// braucht leicht mehrere Stunden. Stattdessen gilt:
+//   - scanIdle: sendet der Scanner so lange gar nichts, haengt er.
+//   - processTimeout: Frist fuer jeden Verarbeitungsschritt (PDF, OCR).
+//   - Warten auf Menschen (Umdrehen, Paperless-Frage) hat eigene Fristen.
+const (
+	scanIdle       = 20 * time.Minute
+	processTimeout = 30 * time.Minute
+)
 
 type JobState string
 
@@ -79,6 +86,12 @@ type Job struct {
 	Finished time.Time `json:"finished"`
 	Waiting  bool      `json:"waiting"` // wartet auf das Umdrehen des Stapels
 	Fronts   int       `json:"fronts"`  // Anzahl Vorderseiten beim Doppelseitig-Scan
+	// FlipProblem erklaert, warum erneut auf die Rueckseiten gewartet wird
+	// (Durchgang gescheitert oder Anzahl passt nicht). Leer beim ersten Mal.
+	FlipProblem string `json:"flip_problem"`
+	// CanAccept: Es gibt Rueckseiten, deren Anzahl nicht passt; sie
+	// koennen trotzdem genommen werden.
+	CanAccept bool `json:"can_accept"`
 	// CountWarn ist gesetzt, wenn weniger oder mehr Blaetter eingezogen
 	// wurden als angegeben. Wird schon beim Umdrehen angezeigt.
 	CountWarn string `json:"count_warn"`
@@ -141,7 +154,7 @@ func (s *Station) Start(u User, opts ScanOptions) error {
 		return errBusy
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
+	ctx, cancel := context.WithCancel(context.Background())
 	job := &Job{
 		ID:       newToken(8),
 		UserID:   u.ID,
@@ -219,7 +232,7 @@ func (s *Station) setPages(job *Job, n int) {
 	job.Pages = n
 }
 
-func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) error {
+func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) (err error) {
 	workdir, err := os.MkdirTemp("", "scanstation-")
 	if err != nil {
 		return fmt.Errorf("Arbeitsverzeichnis konnte nicht angelegt werden: %w", err)
@@ -234,6 +247,21 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 		os.RemoveAll(workdir)
 	}()
 
+	stamp := job.Started.Format("2006-01-02_1504")
+	// Gescannte Seiten gehen nie verloren: Scheitert danach etwas (PDF,
+	// Ablage), werden sie als Bilder gesichert. Laeuft vor dem Aufraeumen
+	// des Arbeitsverzeichnisses (defer in umgekehrter Reihenfolge).
+	var scanned []string
+	stored := false
+	defer func() {
+		if err == nil || stored || ctx.Err() != nil {
+			return
+		}
+		if msg := s.rescuePages(u.ID, scanned, docBases(opts.Names, 1, stamp)[0]); msg != "" {
+			err = fmt.Errorf("%v %s", err, msg)
+		}
+	}()
+
 	label := "Seite"
 	if opts.Duplex {
 		label = "Vorderseite"
@@ -243,6 +271,7 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 		return err
 	}
 	s.setPages(job, len(fronts))
+	scanned = fronts
 
 	var notes []string
 	// suspect sammelt Hinweise auf falsch eingezogene Blaetter. Dann geht
@@ -273,6 +302,7 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 				suspect = append(suspect, warn)
 			}
 		}
+		scanned = flatten(sheets)
 	}
 
 	var docs [][]string
@@ -321,7 +351,6 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 		s.mu.Unlock()
 	}
 
-	stamp := job.Started.Format("2006-01-02_1504")
 	bases := docBases(opts.Names, len(docs), stamp)
 
 	var outs []outFile
@@ -343,6 +372,9 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 		}
 		s.setStep(job, step, 0)
 		if err := s.makePDF(ctx, doc, pdf); err != nil {
+			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("Das PDF %s hat länger als %v gebraucht und wurde abgebrochen.", name, processTimeout)
+			}
 			return err
 		}
 
@@ -369,6 +401,7 @@ func (s *Station) run(ctx context.Context, job *Job, u User, opts ScanOptions) e
 	if err := s.storeAll(outs, u.ID); err != nil {
 		return err
 	}
+	stored = true
 	s.mu.Lock()
 	job.File = outs[0].name
 	job.Files = nil
@@ -442,6 +475,29 @@ func docBases(names []string, n int, stamp string) []string {
 	return out
 }
 
+// rescuePages legt gescannte Seiten als einzelne Bilder in der Ablage ab,
+// wenn der Auftrag danach gescheitert ist. Gibt einen Satz fuer die
+// Fehlermeldung zurueck, oder "", wenn es nichts zu sichern gab.
+func (s *Station) rescuePages(userID string, pages []string, base string) string {
+	var outs []outFile
+	for _, p := range pages {
+		if st, err := os.Stat(p); err != nil || st.Size() == 0 {
+			continue
+		}
+		outs = append(outs, outFile{path: p, name: fmt.Sprintf("%s_seiten_s%03d.png", base, len(outs)+1)})
+	}
+	if len(outs) == 0 {
+		return ""
+	}
+	if err := s.storeAll(outs, userID); err != nil {
+		log.Printf("Seiten konnten nicht gesichert werden: %v", err)
+		return ""
+	}
+	log.Printf("%d Seite(n) nach Fehler gesichert als %s_seiten_s*.png", len(outs), base)
+	return fmt.Sprintf("Die %d gescannten Seiten sind nicht verloren, sie liegen als Bilder zum Download bereit (%s bis %s).",
+		len(outs), outs[0].name, outs[len(outs)-1].name)
+}
+
 func (s *Station) storeAll(outs []outFile, userID string) error {
 	for _, o := range outs {
 		if err := s.store(o.path, userID, o.name); err != nil {
@@ -452,15 +508,12 @@ func (s *Station) storeAll(outs []outFile, userID string) error {
 }
 
 // scanBacks wartet, bis der Stapel umgedreht ist, und scannt die
-// Rueckseiten (in Scanreihenfolge, also umgekehrt). Ohne Rueckseiten
-// (uebersprungen, Zeitueberschreitung, Fehler) kommt nil zurueck.
+// Rueckseiten (in Scanreihenfolge, also umgekehrt). Scheitert der Durchgang
+// oder passt die Anzahl nicht, wird gefragt, ob er wiederholt werden soll;
+// die Vorderseiten bleiben dabei erhalten. Ohne Rueckseiten (uebersprungen,
+// keine Antwort) kommt nil zurueck.
 func (s *Station) scanBacks(ctx context.Context, job *Job, workdir string, opts ScanOptions, fronts []string) ([]string, []string, error) {
 	s.mu.Lock()
-	job.Waiting = true
-	job.Fronts = len(fronts)
-	job.Step = "Stapel umdrehen und erneut einlegen"
-	job.Progress = 0
-	flip := s.flip
 	warn := job.CountWarn
 	s.mu.Unlock()
 
@@ -471,34 +524,81 @@ func (s *Station) scanBacks(ctx context.Context, job *Job, workdir string, opts 
 	if warn != "" {
 		msg += "\n" + warn + " Wenn du neu scannen willst, brich den Auftrag ab."
 	}
-	s.notify.Notify(job.UserID, msg+s.notify.link())
+	problem := ""
+	var backs []string // letzter Durchgang mit falscher Anzahl, sonst nil
 
-	var act duplexAction
-	select {
-	case act = <-flip:
-	case <-ctx.Done():
-		return nil, nil, errors.New("Der Scan wurde abgebrochen oder hat zu lange gedauert.")
-	case <-time.After(duplexWait):
+	for {
 		s.mu.Lock()
-		job.Waiting = false
-		s.mu.Unlock()
-		return nil, []string{"Es wurde nicht umgedreht, nur die Vorderseiten wurden gespeichert."}, nil
-	}
-	if act == duplexSkip {
-		return nil, nil, nil
-	}
-
-	backs, err := s.scanPages(ctx, job, workdir, opts, len(fronts)+1, "Rückseite")
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, err
+		job.Waiting = true
+		job.Fronts = len(fronts)
+		job.FlipProblem = problem
+		job.CanAccept = backs != nil
+		job.Step = "Stapel umdrehen und erneut einlegen"
+		if problem != "" {
+			job.Step = "Rückseiten erneut einlegen"
 		}
-		// Die Vorderseiten nicht verlieren, nur weil der zweite Durchgang
-		// scheiterte.
-		return nil, []string{"Die Rückseiten konnten nicht gescannt werden (" + err.Error() + "), gespeichert sind nur die Vorderseiten."}, nil
-	}
+		job.Progress = 0
+		flip := s.flip
+		s.mu.Unlock()
+		s.notify.Notify(job.UserID, msg+s.notify.link())
 
-	return backs, nil, nil
+		var act duplexAction
+		select {
+		case act = <-flip:
+		case <-ctx.Done():
+			return nil, nil, errors.New("Der Scan wurde abgebrochen.")
+		case <-time.After(duplexWait):
+			s.mu.Lock()
+			job.Waiting = false
+			s.mu.Unlock()
+			if backs != nil {
+				return backs, []string{"Keine Antwort, die Rückseiten wurden trotz falscher Anzahl genommen."}, nil
+			}
+			return nil, []string{"Es wurde nicht umgedreht, nur die Vorderseiten wurden gespeichert."}, nil
+		}
+		s.mu.Lock()
+		job.FlipProblem = ""
+		job.CanAccept = false
+		s.mu.Unlock()
+
+		switch act {
+		case duplexSkip:
+			return nil, nil, nil
+		case duplexAccept:
+			if backs != nil {
+				return backs, nil, nil
+			}
+		}
+
+		// Neuer Durchgang: Reste eines vorigen Versuchs entfernen, sonst
+		// mischen sie sich unter die neuen Seiten.
+		removePages(backs)
+		backs = nil
+		got, err := s.scanPages(ctx, job, workdir, opts, len(fronts)+1, "Rückseite")
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, nil, err
+			}
+			problem = "Die Rückseiten konnten nicht gescannt werden: " + err.Error()
+			msg = "⚠️ " + problem + "\nDie Vorderseiten sind gesichert. Stapel wieder umgedreht einlegen und " +
+				"„nochmal“ antworten, oder „fertig“ für nur die Vorderseiten."
+			continue
+		}
+		if len(got) == len(fronts) {
+			return got, nil, nil
+		}
+		backs = got
+		problem = fmt.Sprintf("%d Vorderseiten, aber %d Rückseiten gescannt. "+
+			"Vermutlich wurden Blätter doppelt oder gar nicht eingezogen.", len(fronts), len(got))
+		msg = "⚠️ " + problem + "\nStapel wieder umgedreht einlegen und „nochmal“ antworten, " +
+			"„behalten“, um diese Rückseiten trotzdem zu nehmen, oder „fertig“ für nur die Vorderseiten."
+	}
+}
+
+func removePages(pages []string) {
+	for _, p := range pages {
+		os.Remove(p)
+	}
 }
 
 // Ohne Antwort geht ein auffaelliger Scan nach dieser Zeit nicht an
@@ -530,7 +630,7 @@ func (s *Station) askUpload(ctx context.Context, job *Job, reasons []string) (bo
 	case send := <-ch:
 		return send, nil
 	case <-ctx.Done():
-		return false, errors.New("Der Scan wurde abgebrochen oder hat zu lange gedauert. Er liegt hier zum Download bereit.")
+		return false, errors.New("Der Scan wurde abgebrochen. Er liegt hier zum Download bereit.")
 	case <-time.After(confirmWait):
 		return false, nil
 	}
@@ -637,7 +737,18 @@ func (s *Station) scanPages(ctx context.Context, job *Job, workdir string, opts 
 			fmt.Sprintf("--batch-start=%d", start), "--batch-print")
 	}
 
-	cmd := exec.CommandContext(ctx, "scanimage", args...)
+	// Haengt der Scanner (sendet scanIdle lang nichts), wird scanimage
+	// beendet. Jede Zeile von scanimage (Fortschritt) setzt die Frist zurueck.
+	scanCtx, stopScan := context.WithCancel(ctx)
+	defer stopScan()
+	var stalled atomic.Bool
+	watchdog := time.AfterFunc(scanIdle, func() {
+		stalled.Store(true)
+		stopScan()
+	})
+	defer watchdog.Stop()
+
+	cmd := exec.CommandContext(scanCtx, "scanimage", args...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return nil, err
@@ -665,6 +776,7 @@ func (s *Station) scanPages(ctx context.Context, job *Job, workdir string, opts 
 	sc.Split(scanLinesAndCR)
 	pagesSeen := 0
 	for sc.Scan() {
+		watchdog.Reset(scanIdle)
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
@@ -718,7 +830,10 @@ func (s *Station) scanPages(ctx context.Context, job *Job, workdir string, opts 
 	}
 
 	if ctx.Err() != nil {
-		return nil, errors.New("Der Scan wurde abgebrochen oder hat zu lange gedauert.")
+		return nil, errors.New("Der Scan wurde abgebrochen.")
+	}
+	if stalled.Load() {
+		return nil, fmt.Errorf("Der Scanner hat %v lang nichts gesendet und wurde gestoppt. Ist ein Blatt hängen geblieben?", scanIdle)
 	}
 	return nil, fmt.Errorf("Es wurde keine Seite gescannt. %s", explainScanError(strings.Join(tail, " "), waitErr))
 }
@@ -752,16 +867,23 @@ func explainScanError(out string, waitErr error) string {
 }
 
 func (s *Station) makePDF(ctx context.Context, pages []string, out string) error {
+	ctx, cancel := context.WithTimeout(ctx, processTimeout)
+	defer cancel()
 	args := append([]string{}, pages...)
 	args = append(args, "-o", out)
 	cmd := exec.CommandContext(ctx, "img2pdf", args...)
 	if msg, err := runCaptured(cmd); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("PDF konnte nicht erstellt werden: %s", msgOr(msg, err))
 	}
 	return nil
 }
 
 func (s *Station) runOCR(ctx context.Context, pdf string) error {
+	ctx, cancel := context.WithTimeout(ctx, processTimeout)
+	defer cancel()
 	tmp := pdf + ".ocr"
 	cmd := exec.CommandContext(ctx, "ocrmypdf",
 		"-l", s.cfg.OCRLang, "--optimize", "1",

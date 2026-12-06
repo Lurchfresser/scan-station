@@ -391,6 +391,8 @@ type statusResponse struct {
 	Fronts   int      `json:"fronts"`
 	Warn     string   `json:"warn"`
 	Confirm  bool     `json:"confirm"`
+	Problem  string   `json:"flip_problem"`
+	Accept   bool     `json:"can_accept"`
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -417,6 +419,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp.Fronts = job.Fronts
 		resp.Warn = job.CountWarn
 		resp.Confirm = job.Confirm
+		resp.Problem = job.FlipProblem
+		resp.Accept = job.CanAccept
 		if job.State == StateRunning {
 			resp.Done = s.st.CompletedPages(u.ID)
 		}
@@ -507,8 +511,11 @@ func (s *Server) handleDuplex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := duplexContinue
-	if r.FormValue("action") == "skip" {
+	switch r.FormValue("action") {
+	case "skip":
 		a = duplexSkip
+	case "accept":
+		a = duplexAccept
 	}
 	if !s.st.DuplexAction(u.ID, a) {
 		redirectErr(w, r, "Es wartet gerade kein eigener Scan auf die Rückseiten.")

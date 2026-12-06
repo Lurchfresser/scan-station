@@ -130,10 +130,22 @@ das Gerät umgekehrt den Dienst erreichen, und dann braucht es
   sehen die anderen, wer gerade dran ist, und können nicht dazwischenfunken.
 * Ein Scan dauert auf diesem Gerät mehrere Minuten pro Seite. Die Seite zeigt
   den Fortschritt live und lädt sich nach dem Ende selbst neu.
+* Ein Auftrag hat keine Gesamtfrist, auch mehrstündige Scans laufen durch.
+  Nur wenn der Scanner 20 Minuten lang gar nichts sendet, wird er gestoppt.
+  PDF-Erstellung und Texterkennung haben je 30 Minuten.
+* Gescannte Seiten gehen nicht verloren: Scheitert danach etwas (etwa das
+  PDF), liegen die Seiten als Bilder (`<name>_<datum>_seiten_s001.png` …)
+  zum Download bereit.
+* Scheitert beim Doppelseitig-Scan der Durchgang der Rückseiten (Stau,
+  Verbindung) oder passt ihre Anzahl nicht, bleiben die Vorderseiten
+  erhalten. Die Station fragt per Matrix und auf der Seite: „nochmal“
+  (Rückseiten neu scannen), „behalten“ (Rückseiten trotz falscher Anzahl
+  nehmen) oder „fertig“ (nur Vorderseiten).
 * Beim Stapelscan endet `scanimage` planmäßig mit einem Fehler, sobald der
   Einzug leer ist. Solange Seiten entstanden sind, gilt der Auftrag als
   erfolgreich.
-* **Mehrere Dokumente auf einmal** (Vorlage „Einzug, mehrere Dokumente“):
+* **Mehrere Dokumente auf einmal** (Vorlage „Einzug, mehrere Dokumente“,
+  einseitig ist die Voreinstellung):
   Zwischen die Dokumente kommt je ein leeres weißes Blatt. Jede leere Seite
   trennt, mehrere leere Blätter hintereinander oder am Anfang/Ende ergeben
   kein leeres Dokument. Die Namen (einer pro Zeile) gelten der Reihe nach,
